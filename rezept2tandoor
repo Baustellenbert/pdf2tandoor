@@ -1,0 +1,11 @@
+#!/bin/sh
+# Startet rezept2tandoor.py und richtet beim ersten Aufruf die Python-Umgebung ein.
+here=$(cd "$(dirname "$0")" && pwd)
+python="$here/.venv/bin/python"
+if ! cmp -s "$here/requirements.txt" "$here/.venv/installiert.txt" || ! "$python" -c 'import pypdfium2' 2>/dev/null; then
+  echo "Richte Python-Umgebung ein ..." >&2
+  python3 -m venv --clear "$here/.venv" &&
+    "$python" -m pip install -q --disable-pip-version-check -r "$here/requirements.txt" &&
+    cp "$here/requirements.txt" "$here/.venv/installiert.txt" || exit 1
+fi
+exec "$python" "$here/rezept2tandoor.py" "$@"

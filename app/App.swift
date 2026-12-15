@@ -1,0 +1,326 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    @MainActor static let ablage = Ablage()
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        Self.ablage.annehmen(urls)
+    }
+    func applicationWillTerminate(_ notification: Notification) { Self.ablage.aufraeumen() }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard Self.ablage.offen > 0 || (Self.ablage.ungesichert && Self.ablage.anzahlRezepte > 0) else { return .terminateNow }
+        let frage = NSAlert()
+        frage.messageText = "Wirklich beenden?"
+        frage.informativeText = "Die gelesenen Rezepte sind noch nicht für Tandoor gespeichert und gehen sonst verloren."
+        frage.addButton(withTitle: "Abbrechen")
+        frage.addButton(withTitle: "Trotzdem beenden")
+        return frage.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+    }
+}
+
+@main
+struct Rezept2TandoorApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+
+    var body: some Scene {
+        Window("Rezept2Tandoor", id: "haupt") {
+            Hauptfenster().environmentObject(AppDelegate.ablage)
+        }
+        .defaultSize(width: 980, height: 700)
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Tandoor verbinden …") { AppDelegate.ablage.zugangOffen = true }.keyboardShortcut(",")
+            }
+        }
+    }
+}
+
+struct Hauptfenster: View {
+    @EnvironmentObject var ablage: Ablage
+    @State private var oeffnen = false
+    @State private var darueber = false
+
+    var body: some View {
+        NavigationSplitView {
+            List(selection: $ablage.auswahl) {
+                ForEach(ablage.auftraege) { auftrag in
+                    AuftragZeile(auftrag: auftrag)
+                        .contextMenu { Button("Entfernen") { ablage.entfernen(auftrag.id) } }
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 220, ideal: 260)
+            .safeAreaInset(edge: .bottom) { OllamaHinweis() }
+        } detail: {
+            if let i = ablage.auftraege.firstIndex(where: { $0.id == ablage.auswahl }) {
+                AuftragAnsicht(auftrag: $ablage.auftraege[i]).id(ablage.auftraege[i].id)
+            } else {
+                ContentUnavailableView {
+                    Label("Rezepte hierher ziehen", systemImage: "square.and.arrow.down")
+                } description: {
+                    Text("PDFs, Scans oder Fotos")
+                } actions: {
+                    Button("Dateien auswählen …") { oeffnen = true }.buttonStyle(.borderedProminent)
+                }
+            }
+        }
+        .overlay {
+            if darueber {
+                RoundedRectangle(cornerRadius: 12).stroke(Color.accentColor, lineWidth: 4).padding(4).allowsHitTesting(false)
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            ablage.annehmen(urls)
+            return !urls.isEmpty
+        } isTargeted: { darueber = $0 }
+        .toolbar {
+            ToolbarItem { Button("Hinzufügen", systemImage: "plus") { oeffnen = true }.help("PDFs oder Bilder hinzufügen") }
+            ToolbarItem {
+                Button("Als ZIP sichern", systemImage: "square.and.arrow.down") { ablage.sichern() }
+                    .disabled(nichtBereit)
+                    .help(nichtBereit ? wartegrund : "Alle Rezepte in eine Importdatei schreiben")
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button { ablage.senden() } label: {
+                    Label(ablage.sendet ? "Wird gesendet …" : "An Tandoor senden", systemImage: "paperplane").labelStyle(.titleAndIcon)
+                }
+                .disabled(nichtBereit)
+                .help(nichtBereit ? wartegrund : "Alle Rezepte direkt in dein Tandoor importieren")
+            }
+        }
+        .navigationSubtitle(untertitel)
+        .sheet(isPresented: $ablage.zugangOffen) { ZugangAnsicht() }
+        .alert(sendeTitel, isPresented: .init(get: { ablage.gesendet != nil }, set: { if !$0 { ablage.gesendet = nil } })) {
+            Button("Tandoor öffnen") { if let url = Zugang.gemerkteAdresse { NSWorkspace.shared.open(url) } }
+            Button("OK", role: .cancel) {}
+        } message: { Text(sendeText) }
+        .fileImporter(isPresented: $oeffnen, allowedContentTypes: Ablage.typen, allowsMultipleSelection: true) {
+            if case .success(let urls) = $0 { ablage.annehmen(urls) }
+        }
+        .task { await ablage.ollamaPruefen() }
+        .confirmationDialog("Gehören die \(ablage.bilderFrage?.count ?? 0) Bilder zu einem Rezept?",
+                            isPresented: .init(get: { ablage.bilderFrage != nil }, set: { if !$0 { ablage.bilderFrage = nil } })) {
+            Button("Jedes Bild ist ein Rezept") { ablage.bilderUebernehmen(zusammen: false) }
+            Button("Alle zusammen sind eins") { ablage.bilderUebernehmen(zusammen: true) }
+            Button("Abbrechen", role: .cancel) { ablage.bilderFrage = nil }
+        }
+        .alert("Hinweis", isPresented: .init(get: { ablage.meldung != nil }, set: { if !$0 { ablage.meldung = nil } })) {
+            Button("OK") {}
+        } message: { Text(ablage.meldung ?? "") }
+        .alert("Importdatei gespeichert", isPresented: .init(get: { ablage.gesichert != nil }, set: { if !$0 { ablage.gesichert = nil } })) {
+            Button("Im Finder zeigen") { [url = ablage.gesichert] in
+                if let url { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            }
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("In Tandoor auf „Importieren“ gehen, erst „App“, dann „Tandoor“ wählen und das ZIP hochladen, ohne es zu entpacken.")
+        }
+    }
+
+    private var nichtBereit: Bool { ablage.anzahlRezepte == 0 || ablage.offen > 0 || ablage.sendet }
+    private var wartegrund: String {
+        ablage.sendet ? "Die Rezepte werden gerade gesendet" : ablage.offen > 0 ? "Erst müssen alle Dateien ausgewertet sein" : "Noch keine Rezepte"
+    }
+
+    private var sendeTitel: String {
+        switch ablage.gesendet?.neu ?? 0 {
+        case 0: "Nichts importiert"
+        case 1: "1 Rezept importiert"
+        case let anzahl: "\(anzahl) Rezepte importiert"
+        }
+    }
+    private var sendeText: String {
+        guard let ergebnis = ablage.gesendet else { return "" }
+        var teile: [String] = []
+        if !ergebnis.vorhanden.isEmpty {
+            teile.append("In Tandoor gibt es schon Rezepte mit diesem Namen, sie wurden übersprungen: \(ergebnis.vorhanden.joined(separator: ", "))")
+        }
+        if let fehler = ergebnis.fehler { teile.append("Tandoor meldet einen Fehler:\n\(fehler)") }
+        return teile.joined(separator: "\n\n")
+    }
+
+    private var untertitel: String {
+        if ablage.offen > 0 { return "Noch \(ablage.offen) in Arbeit, etwa 1 bis 2 Minuten pro Rezept" }
+        return ablage.anzahlRezepte == 0 ? "" : "\(ablage.anzahlRezepte) Rezept\(ablage.anzahlRezepte == 1 ? "" : "e")"
+    }
+}
+
+struct AuftragZeile: View {
+    let auftrag: Auftrag
+
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading) {
+                Text(auftrag.ergebnisse.isEmpty ? auftrag.titel : auftrag.ergebnisse.map(\.recipe.name).joined(separator: ", "))
+                    .lineLimit(1)
+                Text(untertitel).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            switch auftrag.stand {
+            case .wartet: Image(systemName: "clock").foregroundStyle(.secondary)
+            case .laeuft: ProgressView().controlSize(.small)
+            case .fehler: Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+            case .fertig:
+                if auftrag.ergebnisse.contains(where: { !$0.hints.isEmpty }) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                } else {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                }
+            }
+        }
+    }
+
+    private var untertitel: String {
+        switch auftrag.stand {
+        case .wartet: "Wartet"
+        case .laeuft: "Wird gelesen …"
+        case .fehler: "Nicht verarbeitet"
+        case .fertig: auftrag.titel
+        }
+    }
+}
+
+struct OllamaHinweis: View {
+    @EnvironmentObject var ablage: Ablage
+
+    var body: some View {
+        switch ablage.ollama {
+        case .aus:
+            VStack(alignment: .leading) {
+                Label("Ollama läuft nicht", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Button("Ollama starten") { ablage.ollamaStarten() }
+            }.padding().frame(maxWidth: .infinity, alignment: .leading)
+        case .ohneModell:
+            Text("In Ollama fehlt das Modell. Im Terminal ausführen:\nollama pull \(Ablage.modell)")
+                .font(.callout).textSelection(.enabled).padding()
+        default: EmptyView()
+        }
+    }
+}
+
+struct AuftragAnsicht: View {
+    @EnvironmentObject var ablage: Ablage
+    @Binding var auftrag: Auftrag
+
+    var body: some View {
+        switch auftrag.stand {
+        case .wartet:
+            ContentUnavailableView(auftrag.titel, systemImage: "clock", description: Text("Kommt gleich dran"))
+        case .laeuft:
+            VStack(spacing: 12) {
+                ProgressView()
+                Text(auftrag.titel).font(.headline)
+                Text("Wird gelesen, das dauert etwa 1 bis 2 Minuten").foregroundStyle(.secondary)
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .fehler(let text):
+            ContentUnavailableView {
+                Label(auftrag.titel, systemImage: "xmark.octagon")
+            } description: { Text(text) } actions: {
+                Button("Erneut versuchen") { ablage.wiederholen(auftrag.id) }
+                Button("Entfernen") { ablage.entfernen(auftrag.id) }
+            }
+        case .fertig:
+            Form {
+                ForEach($auftrag.ergebnisse) { $ergebnis in
+                    RezeptFelder(ergebnis: $ergebnis, original: auftrag.kopien) {
+                        let id = ergebnis.id
+                        if auftrag.ergebnisse.count == 1 { ablage.entfernen(auftrag.id) }
+                        else { auftrag.ergebnisse.removeAll { $0.id == id } }
+                    }
+                }
+            }
+            .formStyle(.grouped)
+        }
+    }
+}
+
+struct RezeptFelder: View {
+    @Binding var ergebnis: Ergebnis
+    let original: [URL]
+    let entfernen: () -> Void
+
+    var body: some View {
+        Section {
+            TextField("Name", text: $ergebnis.recipe.name)
+            LabeledContent("Portionen") {
+                HStack {
+                    TextField("Anzahl", value: $ergebnis.recipe.servings, format: .number).frame(width: 60)
+                    TextField("Einheit", text: $ergebnis.recipe.servings_text, prompt: Text("z. B. Personen")).frame(width: 160)
+                }.labelsHidden()
+            }
+            LabeledContent("Minuten") {
+                HStack {
+                    Text("Arbeit").foregroundStyle(.secondary)
+                    TextField("Arbeitszeit", value: $ergebnis.recipe.working_time, format: .number).frame(width: 60)
+                    Text("Warten").foregroundStyle(.secondary)
+                    TextField("Wartezeit", value: $ergebnis.recipe.waiting_time, format: .number).frame(width: 60)
+                }.labelsHidden()
+            }
+        } header: {
+            HStack {
+                Text(ergebnis.recipe.name).font(.title2.bold())
+                Spacer()
+                Button("Original ansehen") { original.forEach { NSWorkspace.shared.open($0) } }
+                Button("Entfernen", role: .destructive, action: entfernen)
+            }
+        }
+        if !ergebnis.hints.isEmpty {
+            Section("Bitte prüfen") {
+                ForEach(ergebnis.hints, id: \.self) { hinweis in
+                    Label { Text(hinweis) } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                }
+            }
+        }
+        if !ergebnis.recipe.steps.isEmpty {
+            Section("Zutaten") {
+                ForEach($ergebnis.recipe.steps[0].ingredients) { $zutat in
+                    ZutatZeile(zutat: $zutat) {
+                        let id = zutat.id
+                        ergebnis.recipe.steps[0].ingredients.removeAll { $0.id == id }
+                    }
+                }
+                Button("Zutat hinzufügen", systemImage: "plus") {
+                    ergebnis.recipe.steps[0].ingredients.append(
+                        Zutat(food: Benannt(name: ""), unit: nil, amount: 0, note: "", order: 0, is_header: false, no_amount: true))
+                }.buttonStyle(.borderless)
+            }
+        }
+        Section("Zubereitung") {
+            ForEach($ergebnis.recipe.steps) { $schritt in
+                VStack(alignment: .leading) {
+                    if !schritt.name.isEmpty { Text(schritt.name).font(.headline) }
+                    TextField("Schritt", text: $schritt.instruction, axis: .vertical).labelsHidden()
+                }
+            }
+        }
+    }
+}
+
+struct ZutatZeile: View {
+    @Binding var zutat: Zutat
+    let entfernen: () -> Void
+    @State private var menge = ""
+
+    var body: some View {
+        HStack {
+            if zutat.is_header {
+                TextField("Überschrift", text: $zutat.note).font(.headline)
+            } else {
+                TextField("Menge", text: $menge, prompt: Text("Menge"))
+                    .frame(width: 60)
+                    .onAppear { menge = zutat.mengeText }
+                    .onChange(of: menge) { zutat.mengeText = menge }
+                TextField("Einheit", text: $zutat.einheitText, prompt: Text("Einheit")).frame(width: 100)
+                TextField("Zutat", text: $zutat.nameText, prompt: Text("Zutat"))
+                TextField("Notiz", text: $zutat.note, prompt: Text("Notiz")).foregroundStyle(.secondary)
+            }
+            Button("Zutat entfernen", systemImage: "minus.circle", action: entfernen)
+                .labelStyle(.iconOnly).buttonStyle(.borderless)
+        }
+        .labelsHidden()
+        .multilineTextAlignment(.leading)
+    }
+}

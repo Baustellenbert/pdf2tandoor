@@ -1,0 +1,6 @@
+pypdfium2
+pillow
+pillow-heif
+pyobjc-framework-Vision
+# pyobjc 12 gibt sich fälschlich als lauffähig mit Python 3.9 aus
+pyobjc-core<12; python_version < "3.10"
