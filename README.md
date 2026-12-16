@@ -28,9 +28,10 @@ Die fertige `Rezept2Tandoor.app` liegt danach neben dieser Anleitung und gehört
 
 ## Benutzung
 
-1. PDFs oder Bilder ins Fenster ziehen. Bei mehreren Bildern fragt die App, ob sie zusammengehören.
-2. Rezepte durchsehen, vor allem die mit dem orangen Dreieck. Alle Felder lassen sich ändern, auch die Tags.
-3. „An Tandoor senden“ importiert alle Rezepte direkt.
+1. Stammen die Rezepte aus einem Kochbuch, oben links das Kochbuch wählen (siehe unten).
+2. PDFs oder Bilder ins Fenster ziehen. Bei mehreren Bildern fragt die App, ob sie zusammengehören.
+3. Rezepte durchsehen, vor allem die mit dem orangen Dreieck. Alle Felder lassen sich ändern, auch die Tags.
+4. „An Tandoor senden“ importiert alle Rezepte direkt.
 
 Pro Rezept dauert es etwa 1 bis 2 Minuten.
 
@@ -61,9 +62,20 @@ Den Token gibt es in Tandoor unter **Einstellungen → API → Neu**. Der Scope 
 - Tandoor hängt jedem importierten Rezept ein Schlagwort wie „Import 1“ an.
 - Steht vor Tandoor eine eigene Anmeldeseite (z. B. Authelia), klappt das Senden nur, wenn `/api/` davon ausgenommen ist.
 
+### Kochbuch wählen
+
+Oben links steht immer, in welches Kochbuch neue Rezepte kommen. Ein Klick darauf zeigt die eigenen Kochbücher aus Tandoor, dazu „Kein Kochbuch“ und ein Feld für ein neues.
+
+- Die Wahl gilt für alles, was man danach hinzufügt, auch nach einem Neustart, bis man sie ändert. Für Dateien, die schon in der Liste stehen, lässt sie sich mit übernehmen. Das Kochbuch steht in der Liste unter jedem Eintrag.
+- Beim Senden legt die App das Kochbuch in Tandoor an, falls es fehlt, und ordnet die Rezepte ein. Gibt es ein Rezept mit genau diesem Namen schon, kommt das vorhandene ins Kochbuch, auch wenn es aus einer anderen Quelle stammt.
+- Die App löscht und ändert dabei nichts in Tandoor. Klappt das Einordnen nicht, einfach noch einmal senden: Doppelte Einträge entstehen nicht.
+- Kochbücher, die andere mit einem teilen, fehlen in der Auswahl, weil Tandoor dort nur den Besitzer Rezepte hineinlegen lässt.
+
 ### Ohne Verbindung
 
 Das Symbol neben „An Tandoor senden“ sichert alle Rezepte als ZIP. In Tandoor dann auf „Importieren“ gehen, „App“ und in der Liste „Tandoor“ wählen und das ZIP hochladen, ohne es zu entpacken.
+
+Das ZIP-Format von Tandoor kennt keine Kochbücher. Die Rezepte bekommen darin stattdessen ein Schlagwort wie „Kochbuch: Omas Backbuch“. Danach kann man sie in Tandoor suchen. Wer daraus ein Kochbuch machen will, speichert die Suche nach dem Schlagwort und trägt sie beim Kochbuch als „Gespeicherte Suche“ ein.
 
 ## Grenzen
 

@@ -37,6 +37,7 @@ struct ZugangAnsicht: View {
                 if verbunden {
                     Button("Verbindung entfernen", role: .destructive) {
                         Zugang.vergessen()
+                        AppDelegate.ablage.verbindungGeaendert()
                         schliessen()
                     }
                 }
@@ -62,6 +63,7 @@ struct ZugangAnsicht: View {
             do {
                 try await Tandoor(zugang).pruefen()
                 try zugang.merken()
+                AppDelegate.ablage.verbindungGeaendert()
                 schliessen()
             } catch {
                 fehler = error.localizedDescription
