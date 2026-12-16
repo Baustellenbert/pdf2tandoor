@@ -84,7 +84,7 @@ Das ZIP-Format von Tandoor kennt keine Kochbücher. Die Rezepte bekommen darin s
 ## Grenzen
 
 - Verglichen wird mit dem erkannten Text. Verliest sich schon die Texterkennung, fällt das nicht immer auf. Bei Fotos deshalb kurz gegen das Original schauen.
-- Alle Zutaten hängen am ersten Schritt. Bei „2-3 EL“ steht die kleinere Zahl als Menge, die Spanne in der Notiz.
+- Die Engine legt alle Zutaten am ersten Schritt an. In der App lassen sich Zutaten über das Menü an der Zeile in einen anderen Schritt verschieben, dort kommen sie ans Ende. In jedem Schritt können neue Zutaten angelegt werden. Wird der Tag „vegetarisch möglich“ entfernt, wandern Zutaten aus dem Vorschlag-Schritt in den davorliegenden Schritt. Bei „2-3 EL“ steht die kleinere Zahl als Menge, die Spanne in der Notiz.
 - „glutenfrei“ und „laktosefrei“ beruhen nur auf den Zutatennamen. Bei einer Allergie immer selbst prüfen, auch wegen Spuren in gekauften Produkten.
 - Die Küche schätzt das Sprachmodell, sie liegt manchmal daneben.
 - Die Tags entstehen beim Lesen. Wer danach in der App Zutaten ändert, sollte sie selbst anpassen.

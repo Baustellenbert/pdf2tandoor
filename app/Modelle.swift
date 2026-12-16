@@ -51,6 +51,11 @@ struct Zutat: Codable, Equatable, Identifiable {
         get { food?.name ?? "" }
         set { food = Benannt(name: newValue) }
     }
+
+    /// Eine neue, noch leere Zutat, die die App anbietet.
+    static var leer: Zutat {
+        Zutat(food: Benannt(name: ""), unit: nil, amount: 0, note: "", order: 0, is_header: false, no_amount: true)
+    }
 }
 
 struct Schritt: Codable, Equatable, Identifiable {
@@ -89,7 +94,73 @@ struct Rezept: Codable, Equatable {
     mutating func tagEntfernen(_ name: String) {
         keywords.removeAll { $0.name == name }
         // Ohne den Tag ergibt auch der Schritt mit dem Vorschlag keinen Sinn
-        if name == Self.vorschlag { steps.removeAll { $0.name.hasPrefix("Vorschlag: ") && $0.ingredients.isEmpty } }
+        if name == Self.vorschlag {
+            for index in steps.indices.reversed() where steps[index].name.hasPrefix("Vorschlag: ") {
+                schrittEntfernen(index)
+            }
+        }
+    }
+
+    /// Zutaten zeigt die App nur dann nach Schritten getrennt, wenn eine davon nicht im ersten Schritt steht.
+    var zutatenGetrennt: Bool {
+        steps.indices.contains { $0 > 0 && !steps[$0].ingredients.isEmpty }
+    }
+
+    /// Wie der Schritt in Menüs und Überschriften heißt, z. B. „Schritt 2: Soße“.
+    func schrittTitel(_ index: Int) -> String {
+        let name = steps[index].name.trimmingCharacters(in: .whitespaces)
+        return name.isEmpty ? "Schritt \(index + 1)" : "Schritt \(index + 1): \(name)"
+    }
+
+    func schrittVon(zutat id: UUID) -> Int? {
+        steps.firstIndex { $0.ingredients.contains { $0.id == id } }
+    }
+
+    /// Hängt eine Zutat ans Ende eines anderen Schritts.
+    mutating func zutatVerschieben(_ id: UUID, nach ziel: Int) {
+        guard steps.indices.contains(ziel), let von = schrittVon(zutat: id), von != ziel,
+              let i = steps[von].ingredients.firstIndex(where: { $0.id == id }) else { return }
+        let zutat = steps[von].ingredients.remove(at: i)
+        steps[ziel].ingredients.append(zutat)
+        ordnen()
+    }
+
+    /// Tauscht eine Zutat im Schritt mit der Nachbarzutat: richtung -1 nach oben, 1 nach unten.
+    mutating func zutatRuecken(_ id: UUID, um richtung: Int) {
+        guard let s = schrittVon(zutat: id), let i = steps[s].ingredients.firstIndex(where: { $0.id == id }),
+              steps[s].ingredients.indices.contains(i + richtung) else { return }
+        steps[s].ingredients.swapAt(i, i + richtung)
+        ordnen()
+    }
+
+    /// Legt eine leere Zutat ans Ende des Schritts an.
+    mutating func zutatAnlegen(in schritt: Int) {
+        guard steps.indices.contains(schritt) else { return }
+        steps[schritt].ingredients.append(.leer)
+        ordnen()
+    }
+
+    /// Entfernt einen Schritt. Seine Zutaten wandern an das Ende des davorliegenden Schritts,
+    /// beim ersten Schritt an den Anfang des nächsten. So geht nichts verloren.
+    @discardableResult
+    mutating func schrittEntfernen(_ index: Int) -> Bool {
+        guard steps.count > 1, steps.indices.contains(index) else { return false }
+        let zutaten = steps.remove(at: index).ingredients
+        if index > 0 {
+            steps[index - 1].ingredients += zutaten
+        } else {
+            steps[0].ingredients = zutaten + steps[0].ingredients
+        }
+        ordnen()
+        return true
+    }
+
+    /// Schritte und Zutaten durchnummerieren, damit die Reihenfolge stimmt.
+    mutating func ordnen() {
+        for s in steps.indices {
+            steps[s].order = s
+            for i in steps[s].ingredients.indices { steps[s].ingredients[i].order = i }
+        }
     }
 }
 
@@ -115,8 +186,8 @@ struct Ergebnis: Codable, Equatable, Identifiable {
             neu.recipe.steps[s].ingredients.removeAll {
                 !$0.is_header && $0.nameText.trimmingCharacters(in: .whitespaces).isEmpty
             }
-            for i in neu.recipe.steps[s].ingredients.indices { neu.recipe.steps[s].ingredients[i].order = i }
         }
+        neu.recipe.ordnen()
         return neu
     }
 

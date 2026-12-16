@@ -1,4 +1,5 @@
 import SwiftUI
+import CoreTransferable
 import UniformTypeIdentifiers
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -302,17 +303,13 @@ struct RezeptFelder: View {
             }
         }
         if !ergebnis.recipe.steps.isEmpty {
-            Section("Zutaten") {
-                ForEach($ergebnis.recipe.steps[0].ingredients) { $zutat in
-                    ZutatZeile(zutat: $zutat) {
-                        let id = zutat.id
-                        ergebnis.recipe.steps[0].ingredients.removeAll { $0.id == id }
-                    }
+            // Stehen alle Zutaten im ersten Schritt, bleibt es bei einer einzigen Liste
+            if ergebnis.recipe.zutatenGetrennt {
+                ForEach(ergebnis.recipe.steps.indices, id: \.self) { schritt in
+                    ZutatenAbschnitt(ergebnis: $ergebnis, schritt: schritt, getrennt: true)
                 }
-                Button("Zutat hinzufügen", systemImage: "plus") {
-                    ergebnis.recipe.steps[0].ingredients.append(
-                        Zutat(food: Benannt(name: ""), unit: nil, amount: 0, note: "", order: 0, is_header: false, no_amount: true))
-                }.buttonStyle(.borderless)
+            } else {
+                ZutatenAbschnitt(ergebnis: $ergebnis, schritt: 0, getrennt: false)
             }
         }
         Section("Zubereitung") {
@@ -412,13 +409,69 @@ struct Umbruch: Layout {
     }
 }
 
+/// Die Zutaten eines Schritts. Mit mehreren Schritten gibt es je Schritt einen Abschnitt, auf den man Zutaten ziehen kann.
+struct ZutatenAbschnitt: View {
+    @Binding var ergebnis: Ergebnis
+    let schritt: Int
+    let getrennt: Bool
+
+    var body: some View {
+        if ergebnis.recipe.steps.indices.contains(schritt) {
+            Section {
+                ForEach($ergebnis.recipe.steps[schritt].ingredients) { $zutat in
+                    let liste = ergebnis.recipe.steps[schritt].ingredients
+                    let i = liste.firstIndex { $0.id == zutat.id } ?? 0
+                    let id = zutat.id
+                    ZutatZeile(zutat: $zutat, aktuell: schritt, schritte: schritte,
+                               kannHoch: i > 0, kannRunter: i < liste.count - 1,
+                               verschieben: { ergebnis.recipe.zutatVerschieben(id, nach: $0) },
+                               ruecken: { ergebnis.recipe.zutatRuecken(id, um: $0) },
+                               entfernen: { ergebnis.recipe.steps[schritt].ingredients.removeAll { $0.id == id } })
+                }
+                Button("Zutat hinzufügen", systemImage: "plus") { ergebnis.recipe.zutatAnlegen(in: schritt) }
+                    .buttonStyle(.borderless)
+            } header: {
+                Text(getrennt ? "Zutaten · \(ergebnis.recipe.schrittTitel(schritt))" : "Zutaten")
+            }
+            .dropDestination(for: ZutatZiehen.self) { zuege, _ in
+                guard let zug = zuege.first, ergebnis.recipe.schrittVon(zutat: zug.id) != schritt else { return false }
+                ergebnis.recipe.zutatVerschieben(zug.id, nach: schritt)
+                return true
+            }
+        }
+    }
+
+    private var schritte: [String] {
+        (ergebnis.recipe.steps.indices).map { ergebnis.recipe.schrittTitel($0) }
+    }
+}
+
+/// Eine Zutat beim Ziehen von einem Schritt in einen anderen. Gezogen wird nur ihre Kennung.
+struct ZutatZiehen: Codable, Transferable {
+    let id: UUID
+
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(contentType: .data)
+    }
+}
+
 struct ZutatZeile: View {
     @Binding var zutat: Zutat
+    let aktuell: Int
+    let schritte: [String]
+    let kannHoch: Bool
+    let kannRunter: Bool
+    let verschieben: (Int) -> Void
+    let ruecken: (Int) -> Void
     let entfernen: () -> Void
     @State private var menge = ""
 
     var body: some View {
         HStack {
+            Image(systemName: "line.3.horizontal")
+                .foregroundStyle(.tertiary)
+                .help("Ziehen, um die Zutat in einen anderen Schritt zu legen")
+                .draggable(ZutatZiehen(id: zutat.id))
             if zutat.is_header {
                 TextField("Überschrift", text: $zutat.note).font(.headline)
             } else {
@@ -430,6 +483,24 @@ struct ZutatZeile: View {
                 TextField("Zutat", text: $zutat.nameText, prompt: Text("Zutat"))
                 TextField("Notiz", text: $zutat.note, prompt: Text("Notiz")).foregroundStyle(.secondary)
             }
+            Menu {
+                Button("Nach oben", systemImage: "arrow.up") { ruecken(-1) }.disabled(!kannHoch)
+                Button("Nach unten", systemImage: "arrow.down") { ruecken(1) }.disabled(!kannRunter)
+                if schritte.count > 1 {
+                    Divider()
+                    Menu("In anderen Schritt") {
+                        ForEach(schritte.indices.filter { $0 != aktuell }, id: \.self) { s in
+                            Button(schritte[s]) { verschieben(s) }
+                        }
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Verschieben und sortieren")
             Button("Zutat entfernen", systemImage: "minus.circle", action: entfernen)
                 .labelStyle(.iconOnly).buttonStyle(.borderless)
         }
