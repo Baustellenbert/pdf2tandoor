@@ -97,6 +97,13 @@ struct Ergebnis: Codable, Equatable, Identifiable {
         }
         return neu
     }
+
+    func mitSchlagwort(_ wort: String?) -> Ergebnis {
+        guard let wort, !recipe.keywords.contains(where: { $0.name == wort }) else { return self }
+        var neu = self
+        neu.recipe.keywords.append(Benannt(name: wort))
+        return neu
+    }
 }
 
 struct Antwort: Codable {

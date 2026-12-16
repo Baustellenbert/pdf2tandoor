@@ -33,6 +33,9 @@ struct Rezept2TandoorApp: App {
             CommandGroup(replacing: .appSettings) {
                 Button("Tandoor verbinden …") { AppDelegate.ablage.zugangOffen = true }.keyboardShortcut(",")
             }
+            CommandGroup(after: .newItem) {
+                Button("Kochbuch wählen …") { AppDelegate.ablage.kochbuchOffen = true }.keyboardShortcut("k")
+            }
         }
     }
 }
@@ -51,6 +54,7 @@ struct Hauptfenster: View {
                 }
             }
             .navigationSplitViewColumnWidth(min: 220, ideal: 260)
+            .safeAreaInset(edge: .top) { KochbuchKnopf() }
             .safeAreaInset(edge: .bottom) { OllamaHinweis() }
         } detail: {
             if let i = ablage.auftraege.firstIndex(where: { $0.id == ablage.auswahl }) {
@@ -91,6 +95,7 @@ struct Hauptfenster: View {
         }
         .navigationSubtitle(untertitel)
         .sheet(isPresented: $ablage.zugangOffen) { ZugangAnsicht() }
+        .sheet(isPresented: $ablage.kochbuchOffen) { KochbuchAnsicht() }
         .alert(sendeTitel, isPresented: .init(get: { ablage.gesendet != nil }, set: { if !$0 { ablage.gesendet = nil } })) {
             Button("Tandoor öffnen") { if let url = Zugang.gemerkteAdresse { NSWorkspace.shared.open(url) } }
             Button("OK", role: .cancel) {}
@@ -114,7 +119,7 @@ struct Hauptfenster: View {
             }
             Button("OK", role: .cancel) {}
         } message: {
-            Text("In Tandoor auf „Importieren“ gehen, erst „App“, dann „Tandoor“ wählen und das ZIP hochladen, ohne es zu entpacken.")
+            Text("In Tandoor auf „Importieren“ gehen, erst „App“, dann „Tandoor“ wählen und das ZIP hochladen, ohne es zu entpacken.\(schlagwortText)")
         }
     }
 
@@ -125,7 +130,7 @@ struct Hauptfenster: View {
 
     private var sendeTitel: String {
         switch ablage.gesendet?.neu ?? 0 {
-        case 0: "Nichts importiert"
+        case 0: ablage.gesendet?.kochbuecher.contains { $0.dazu > 0 } == true ? "Kochbuch ergänzt" : "Nichts importiert"
         case 1: "1 Rezept importiert"
         case let anzahl: "\(anzahl) Rezepte importiert"
         }
@@ -137,7 +142,25 @@ struct Hauptfenster: View {
             teile.append("In Tandoor gibt es schon Rezepte mit diesem Namen, sie wurden übersprungen: \(ergebnis.vorhanden.joined(separator: ", "))")
         }
         if let fehler = ergebnis.fehler { teile.append("Tandoor meldet einen Fehler:\n\(fehler)") }
+        teile += ergebnis.kochbuecher.map(buchText)
         return teile.joined(separator: "\n\n")
+    }
+    private func buchText(_ stand: Einsortiert) -> String {
+        var zahlen: [String] = []
+        if stand.dazu > 0 { zahlen.append("\(stand.dazu) Rezept\(stand.dazu == 1 ? "" : "e") einsortiert") }
+        if stand.schonDrin > 0 { zahlen.append("\(stand.schonDrin) \(stand.schonDrin == 1 ? "war" : "waren") schon drin") }
+        var text = zahlen.isEmpty ? "" : "Kochbuch „\(stand.buch.name)“\(stand.angelegt ? " (neu angelegt)" : ""): \(zahlen.joined(separator: ", "))."
+        if !stand.offen.isEmpty {
+            text += (text.isEmpty ? "" : "\n") + "Nicht ins Kochbuch „\(stand.buch.name)“ gelegt: \(stand.offen.joined(separator: ", "))."
+        }
+        if let fehler = stand.fehler {
+            text += "\n\(fehler)\nDie Rezepte selbst sind in Tandoor. Sende sie einfach noch einmal, dann holt die App nur das Einsortieren nach."
+        }
+        return text
+    }
+    private var schlagwortText: String {
+        let woerter = Set(ablage.auftraege.filter { !$0.ergebnisse.isEmpty }.compactMap { $0.kochbuch?.schlagwort }).sorted()
+        return woerter.isEmpty ? "" : "\n\nDas ZIP-Format kennt keine Kochbücher. Die Rezepte tragen stattdessen das Schlagwort \(woerter.map { "„\($0)“" }.joined(separator: " oder "))."
     }
 
     private var untertitel: String {
@@ -155,6 +178,9 @@ struct AuftragZeile: View {
                 Text(auftrag.ergebnisse.isEmpty ? auftrag.titel : auftrag.ergebnisse.map(\.recipe.name).joined(separator: ", "))
                     .lineLimit(1)
                 Text(untertitel).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                if let buch = auftrag.kochbuch {
+                    Label(buch.name, systemImage: "book.closed").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
             }
             Spacer()
             switch auftrag.stand {

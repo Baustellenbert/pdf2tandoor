@@ -11,6 +11,8 @@ struct Auftrag: Identifiable {
     let kopien: [URL]
     var stand = Stand.wartet
     var ergebnisse: [Ergebnis] = []
+    var kochbuch: Kochbuch?
+    var gesendet = false
 
     var titel: String { dateien.map(\.lastPathComponent).joined(separator: " + ") }
     var istFertig: Bool { if case .fertig = stand { true } else { false } }
@@ -39,6 +41,8 @@ final class Ablage: ObservableObject {
     @Published var meldung: String?
     @Published var gesichert: URL?
     @Published var zugangOffen = false
+    @Published var kochbuch = Kochbuch.gemerkt { didSet { Kochbuch.merken(kochbuch) } }
+    @Published var kochbuchOffen = false
     @Published var sendet = false
     @Published var gesendet: Importergebnis?
     @Published var bilderFrage: [URL]?
@@ -89,7 +93,7 @@ final class Ablage: ObservableObject {
                 try FileManager.default.copyItem(at: datei, to: ziel)
                 return ziel
             }
-            auftraege.append(Auftrag(dateien: dateien, kopien: kopien))
+            auftraege.append(Auftrag(dateien: dateien, kopien: kopien, kochbuch: kochbuch))
         } catch {
             meldung = "Die Datei lässt sich nicht lesen: \(error.localizedDescription)"
             return
@@ -202,6 +206,34 @@ final class Ablage: ObservableObject {
         }
     }
 
+    // MARK: Kochbuch
+
+    func kochbuchWaehlen(_ buch: Kochbuch?, auchListe: Bool) {
+        kochbuch = buch
+        if auchListe { for i in auftraege.indices { auftraege[i].kochbuch = buch } }
+    }
+
+    /// Ein anderes Tandoor vergibt andere ids, dort zählt nur noch der Name.
+    func verbindungGeaendert() {
+        kochbuch?.id = nil
+        for i in auftraege.indices { auftraege[i].kochbuch?.id = nil }
+    }
+
+    private func ersetzen(_ alt: Kochbuch, durch neu: Kochbuch) {
+        if kochbuch == alt { kochbuch = neu }
+        for i in auftraege.indices where auftraege[i].kochbuch == alt { auftraege[i].kochbuch = neu }
+    }
+
+    /// Aufträge mit Rezepten, nach Kochbuch getrennt. Jede Gruppe wird ein eigener Import.
+    private var gruppen: [(buch: Kochbuch?, auftraege: [Auftrag])] {
+        var gruppen: [(buch: Kochbuch?, auftraege: [Auftrag])] = []
+        for auftrag in auftraege where !auftrag.ergebnisse.isEmpty {
+            if let i = gruppen.firstIndex(where: { $0.buch == auftrag.kochbuch }) { gruppen[i].auftraege.append(auftrag) }
+            else { gruppen.append((auftrag.kochbuch, [auftrag])) }
+        }
+        return gruppen
+    }
+
     // MARK: Export
 
     func senden() {
@@ -213,18 +245,40 @@ final class Ablage: ObservableObject {
         sendet = true
         Task {
             defer { sendet = false }
+            let tandoor = Tandoor(zugang)
+            var gesamt = Importergebnis()
             do {
-                let ergebnis = try await Tandoor(zugang).importieren(packen(), namen: auftraege.flatMap(\.ergebnisse).map(\.recipe.name))
-                gesendet = ergebnis
-                if ergebnis.fehler == nil, ergebnis.vorhanden.isEmpty { ungesichert = false }
+                for gruppe in gruppen {
+                    let rezepte = gruppe.auftraege.flatMap(\.ergebnisse)
+                    let teil = try await tandoor.importieren(packen(rezepte), namen: rezepte.map(\.recipe.name))
+                    gesamt.neu += teil.neu
+                    gesamt.vorhanden += teil.vorhanden
+                    gesamt.protokoll += teil.protokoll
+                    if let fehler = teil.fehler { gesamt.fehler = [gesamt.fehler, fehler].compactMap { $0 }.joined(separator: "\n") }
+                    for auftrag in gruppe.auftraege {
+                        if let i = auftraege.firstIndex(where: { $0.id == auftrag.id }) { auftraege[i].gesendet = true }
+                    }
+                    if let buch = gruppe.buch, !teil.protokoll.isEmpty {
+                        let stand = await tandoor.einsortieren(teil.protokoll, in: buch)
+                        gesamt.kochbuecher.append(stand)
+                        ersetzen(buch, durch: stand.buch)
+                    }
+                }
             } catch {
-                meldung = error.localizedDescription
+                // Erst melden, was schon angekommen ist
+                guard gesamt != Importergebnis() else {
+                    meldung = error.localizedDescription
+                    return
+                }
+                gesamt.fehler = [gesamt.fehler, error.localizedDescription].compactMap { $0 }.joined(separator: "\n")
             }
+            gesendet = gesamt
+            if gesamt.fehler == nil, gesamt.vorhanden.isEmpty, gesamt.kochbuecher.allSatisfy(\.geklappt) { ungesichert = false }
         }
     }
 
-    private func packen() async throws -> Data {
-        let rezepte = auftraege.flatMap(\.ergebnisse).map(\.bereinigt)
+    private func packen(_ ergebnisse: [Ergebnis]) async throws -> Data {
+        let rezepte = ergebnisse.map(\.bereinigt)
         let entwurf = arbeitsordner.appendingPathComponent("export-\(UUID().uuidString).zip")
         _ = try await werkzeug(["--packen", entwurf.path], eingabe: JSONEncoder().encode(rezepte))
         return try Data(contentsOf: entwurf)
@@ -241,7 +295,10 @@ final class Ablage: ObservableObject {
 
     func schreiben(nach ziel: URL) async {
         do {
-            try await packen().write(to: ziel, options: .atomic)
+            let rezepte = auftraege.flatMap { auftrag in
+                auftrag.ergebnisse.map { $0.mitSchlagwort(auftrag.kochbuch?.schlagwort) }
+            }
+            try await packen(rezepte).write(to: ziel, options: .atomic)
             gesichert = ziel
             ungesichert = false
         } catch {

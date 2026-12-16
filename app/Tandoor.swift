@@ -82,9 +82,25 @@ struct TandoorFehler: LocalizedError {
 }
 
 struct Importergebnis: Equatable {
-    var neu: Int
-    var vorhanden: [String]
+    /// Ein Rezept aus dem Importprotokoll. Übersprungene stehen dort auch, ihre id gibt es danach aber nicht mehr.
+    struct Eintrag: Equatable, Decodable { var id: Int; var name: String }
+
+    var neu = 0
+    var vorhanden: [String] = []
     var fehler: String?
+    var protokoll: [Eintrag] = []
+    var kochbuecher: [Einsortiert] = []
+}
+
+/// Was beim Einsortieren in ein Kochbuch herauskam.
+struct Einsortiert: Equatable {
+    var buch: Kochbuch
+    var angelegt = false
+    var dazu = 0
+    var schonDrin = 0
+    var offen: [String] = []
+    var fehler: String?
+    var geklappt: Bool { offen.isEmpty && fehler == nil }
 }
 
 /// Spricht mit Tandoors Schnittstelle. Das ZIP geht an denselben Import wie beim Hochladen im Browser.
@@ -152,7 +168,96 @@ final class Tandoor: NSObject, URLSessionTaskDelegate {
         if let anfang = zeilen.firstIndex(where: { $0.hasPrefix("ERROR") }) {
             fehler = zeilen[anfang...].dropLast(vorhanden.isEmpty ? 1 : 2).filter { !$0.hasPrefix("---") }.prefix(4).joined(separator: "\n")
         }
-        return Importergebnis(neu: neu, vorhanden: vorhanden, fehler: fehler)
+        let protokoll = zeilen.compactMap { zeile in
+            zeile.firstMatch(of: #/^(\d+) - (.+)$/#).flatMap { treffer in
+                Int(treffer.1).map { Importergebnis.Eintrag(id: $0, name: String(treffer.2)) }
+            }
+        }
+        return Importergebnis(neu: neu, vorhanden: vorhanden, fehler: fehler, protokoll: protokoll)
+    }
+
+    // MARK: Kochbücher
+
+    /// Nur die eigenen Bücher: In geteilte lässt Tandoor nur den Besitzer Rezepte legen.
+    func kochbuecher() async throws -> [Kochbuch] {
+        struct Nutzer: Decodable { var id: Int }
+        struct Einstellung: Decodable { var user: Nutzer }
+        struct Buch: Decodable { var id: Int; var name: String; var created_by: Nutzer }
+        struct Seite: Decodable { var next: String?; var results: [Buch] }
+
+        let ich = try await lesen([Einstellung].self, "api/user-preference/").first?.user.id
+        var buecher: [Buch] = [], nummer = 1, weiter = true
+        while weiter {
+            let seite = try await lesen(Seite.self, "api/recipe-book/?order_field=id&page_size=200&page=\(nummer)")
+            buecher += seite.results
+            weiter = seite.next != nil
+            nummer += 1
+        }
+        return buecher.filter { $0.created_by.id == ich }.map { Kochbuch(id: $0.id, name: $0.name) }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// Legt die Rezepte eines Imports in ein Kochbuch und das Buch selbst an, falls es fehlt.
+    /// Löscht und ändert nichts und lässt sich gefahrlos wiederholen.
+    func einsortieren(_ protokoll: [Importergebnis.Eintrag], in buch: Kochbuch) async -> Einsortiert {
+        var stand = Einsortiert(buch: buch)
+        var rest = protokoll
+        do {
+            // Neue Rezepte an der id erkennen, übersprungene am Namen, wenn er in Tandoor nur einmal vorkommt
+            let alle = try await lesen([Importergebnis.Eintrag].self, "api/recipe/flat/")
+            var rezepte: [Importergebnis.Eintrag] = []
+            for eintrag in protokoll {
+                let gleiche = alle.filter { $0.name == eintrag.name }
+                if let treffer = gleiche.first(where: { $0.id == eintrag.id }) ?? (gleiche.count == 1 ? gleiche[0] : nil) {
+                    if !rezepte.contains(treffer) { rezepte.append(treffer) }
+                } else {
+                    stand.offen.append("\(eintrag.name) (\(gleiche.isEmpty ? "in Tandoor nicht gefunden" : "den Namen gibt es in Tandoor mehrmals"))")
+                }
+            }
+            rest = rezepte
+            guard !rezepte.isEmpty else { return stand }
+
+            if let treffer = Kochbuch.finden(buch, in: try await kochbuecher()) {
+                stand.buch = treffer
+            } else {
+                let (status, daten) = try await anfrage("api/recipe-book/", json: ["name": buch.name, "shared": [Int]()])
+                guard status == 201, let neu = try? JSONDecoder().decode(Importergebnis.Eintrag.self, from: daten) else {
+                    throw TandoorFehler("Tandoor legt das Kochbuch nicht an (\(status)).")
+                }
+                stand.buch = Kochbuch(id: neu.id, name: neu.name)
+                stand.angelegt = true
+            }
+            let id = stand.buch.id!
+            for rezept in rezepte {
+                let (status, _) = try await anfrage("api/recipe-book-entry/", json: ["book": id, "recipe": rezept.id])
+                if status == 201 {
+                    stand.dazu += 1
+                } else if status == 400, try await istDrin(rezept.id, buch: id) {
+                    stand.schonDrin += 1    // Doppelte Einträge lehnt Tandoor ab
+                } else {
+                    stand.offen.append(rezept.name)
+                    stand.fehler = "Tandoor nimmt nicht alle Einträge an (\(status))."
+                }
+                rest.removeFirst()
+            }
+        } catch {
+            stand.offen += rest.map(\.name)
+            stand.fehler = error.localizedDescription
+        }
+        return stand
+    }
+
+    private func istDrin(_ rezept: Int, buch: Int) async throws -> Bool {
+        struct Seite: Decodable { var count: Int }
+        return try await lesen(Seite.self, "api/recipe-book-entry/?book=\(buch)&recipe=\(rezept)&page_size=1").count > 0
+    }
+
+    private func lesen<T: Decodable>(_ typ: T.Type, _ pfad: String) async throws -> T {
+        let (status, daten) = try await anfrage(pfad)
+        guard status == 200, let antwort = try? JSONDecoder().decode(typ, from: daten) else {
+            throw status == 200 ? TandoorFehler("Tandoor antwortet anders als erwartet. Getestet ist die App mit Tandoor 2.7.9.") : Self.unbekannt(status)
+        }
+        return antwort
     }
 
     // MARK: Anfragen
@@ -170,7 +275,7 @@ final class Tandoor: NSObject, URLSessionTaskDelegate {
         var fertig: Data { inhalt + Data("--\(grenze)--\r\n".utf8) }
     }
 
-    private func anfrage(_ pfad: String, formular: Formular? = nil) async throws -> (Int, Data) {
+    private func anfrage(_ pfad: String, formular: Formular? = nil, json: [String: Any]? = nil) async throws -> (Int, Data) {
         var anfrage = URLRequest(url: URL(string: zugang.adresse.absoluteString + "/" + pfad)!)
         anfrage.setValue("Bearer \(zugang.token)", forHTTPHeaderField: "Authorization")
         anfrage.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -178,6 +283,10 @@ final class Tandoor: NSObject, URLSessionTaskDelegate {
             anfrage.httpMethod = "POST"
             anfrage.setValue("multipart/form-data; boundary=\(formular.grenze)", forHTTPHeaderField: "Content-Type")
             anfrage.httpBody = formular.fertig
+        } else if let json {
+            anfrage.httpMethod = "POST"
+            anfrage.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            anfrage.httpBody = try JSONSerialization.data(withJSONObject: json)
         }
         let daten: Data, antwort: URLResponse
         do {
