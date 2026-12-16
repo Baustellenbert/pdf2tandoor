@@ -4,6 +4,8 @@ Mac-App, die Rezepte aus PDFs, Scans und Fotos liest und in das eigene [Tandoor]
 
 Das Lesen läuft komplett auf dem eigenen Mac: Die Texterkennung von macOS liest die Seiten, ein lokales Sprachmodell in [Ollama](https://ollama.com) ordnet den Text. Danach vergleicht die App das Ergebnis mit dem erkannten Text und markiert, was man prüfen sollte.
 
+Nur für die **Bildersuche** geht etwas ins Netz, und nur der Name des Gerichts (siehe [Bilder](#bilder)). Sie lässt sich ausschalten. Alles andere bleibt auf dem Mac, bis man Rezepte an das eigene Tandoor sendet.
+
 Dies ist ein privates Projekt und kein Teil von Tandoor.
 
 ## Voraussetzungen
@@ -37,7 +39,7 @@ Am besten baut man sie auf dem Mac, auf dem sie laufen soll: Auf einem Mac mit �
 3. Rezepte durchsehen, vor allem die mit dem orangen Dreieck. Alle Felder lassen sich ändern, auch die Tags.
 4. „An Tandoor senden“ importiert alle Rezepte direkt.
 
-Pro Rezept dauert es etwa 1 bis 2 Minuten.
+Pro Rezept dauert es etwa 1 bis 2 Minuten. Die Bildersuche läuft danach im Hintergrund weiter.
 
 ### Tags
 
@@ -55,6 +57,31 @@ Jedes Rezept bekommt automatisch Schlagwörter aus einer festen Liste. In der Ap
 - Parmesan, Pecorino und ähnliche Käse gelten wegen des tierischen Labs nicht als vegetarisch.
 - **vegetarisch möglich** heißt: Das Fleisch lässt sich gut ersetzen. Am Ende des Rezepts steht dann ein eigener Schritt mit dem Vorschlag, zum Beispiel Räuchertofu statt Speck. Das Originalrezept bleibt unverändert. Braten, Steaks und Ähnliches bekommen den Tag nicht. Fisch nur, wenn er bloß würzt, etwa Sardellen oder Fischsauce.
 
+### Bilder
+
+Jedes Rezept soll ein Bild bekommen, damit man in Tandoor beim Stöbern etwas sieht. Die App geht so vor:
+
+1. **Foto in der Vorlage.** Ist in der PDF-Seite, im Scan oder auf dem Foto der Kochbuchseite ein Foto des Gerichts, schneidet die App es aus und nimmt es, nicht die ganze Textseite. Ob der Ausschnitt wirklich ein Foto von Essen zeigt, prüft das Modell (`gemma4:e4b` versteht Bilder). Logos, Finger, Zierschrift, Anzeigen und Personen fallen dabei durch. Das gilt auch für Bilder, die schon in einer PDF stecken. Ein ganzer Scan oder eine ganze Textseite wird nie als Bild genommen.
+2. **Sonst Suche im Netz.** Das Modell denkt sich Suchbegriffe zum Gericht aus (zum Beispiel „Pulposalat“ → „octopus salad“) und die App sucht damit auf [Wikimedia Commons](https://commons.wikimedia.org) und, falls dort nichts passt, auf [Openverse](https://openverse.org). Beide haben eine offizielle Schnittstelle, brauchen weder Konto noch Schlüssel und führen nur Bilder mit freier Lizenz. Genommen werden nur CC0, Public Domain, CC BY und CC BY-SA, keine Bilder mit NC oder ND. Das Modell sieht sich bis zu 8 Treffer an und nimmt nur eines, das wirklich das Gericht zeigt. Findet es keines, bleibt das Rezept ohne Bild.
+3. **Von Hand.** In der App steht bei jedem Rezept das Bild. Man kann es ersetzen, entfernen oder ein eigenes hinzufügen: „Bild wählen …“, eine Datei hineinziehen oder „Einfügen“ für ein kopiertes Bild (HEIC geht auch).
+
+Bei einem Bild aus dem Netz zeigt die App „Aus dem Netz“ mit Titel, Urheber, Lizenz und Link zur Quelle. Beim Senden steht diese Namensnennung zusätzlich am Ende der Beschreibung des Rezepts in Tandoor.
+
+**Was dabei nach außen geht:** die Suchbegriffe, also der Name des Gerichts, vom lokalen Modell ins Englische übersetzt und verallgemeinert, dazu wie bei jedem Webzugriff die IP-Adresse des Macs und der User-Agent `Rezept2Tandoor/1.3 (+https://github.com/Baustellenbert/pdf2tandoor)`. Die gewählten Bilder lädt die App von den Servern der Quelle (bei Openverse etwa Flickr). **Nie** gehen Rezepttext, Zutaten, die Tandoor-Adresse, der Token oder dein Name hinaus. Heißt ein Rezept „Omas Geburtstagskuchen von Anna“, steht das aber im Suchbegriff: Der Name des Gerichts ist ein Teil davon.
+
+Die Suche fragt die Quellen nacheinander mit Pausen und beachtet deren Grenzen (Wikimedia: User-Agent mit Kontakt, höchstens ein Zugriff gleichzeitig; Openverse ohne Schlüssel: 100 Anfragen pro Minute und 1000 am Tag, bei einer Sperre ruht Openverse bis zum nächsten Start). Diese App nutzt die Openverse-API, wird von Openverse aber weder unterstützt noch zertifiziert.
+
+**Ausschalten:** Menü „Ablage“ → „Bilder im Netz suchen“ (Haken weg), im Fenster „Bilder für Tandoor“, oder im Terminal mit `--ohne-netz`. Bei der ersten Suche fragt die App einmal nach. Ohne Internet gibt es einfach kein Bild aus dem Netz, das Lesen der Rezepte geht trotzdem.
+
+#### Bilder für Rezepte, die schon in Tandoor sind
+
+Tandoor überspringt beim Import gleichnamige Rezepte, neue Bilder kämen dort also nie an. Deshalb gibt es das Fenster „Bilder für Tandoor“ (Symbol in der Symbolleiste oder ⌘B):
+
+- „Rezepte ohne Bild laden“ liest die Liste aus Tandoor. Dabei wird nichts geändert.
+- „Suche starten“ sucht im Hintergrund zu jedem ein Bild. Man kann jederzeit anhalten und später weitermachen, der Stand bleibt auch nach einem Neustart erhalten. Das Lesen neuer Rezepte hat Vorrang: Sobald eine Datei ansteht, pausiert die Suche von selbst.
+- Gefundene Bilder erscheinen als Vorschlag mit Quelle und Lizenz. „Übernehmen“ setzt das Bild über die Schnittstelle in Tandoor, „Ablehnen“ verwirft es. Für Rezepte ohne Treffer fügt man ein eigenes Bild hinzu (Datei wählen, hineinziehen, einfügen).
+- Die App setzt **nur** das Bild und nur, wenn das Rezept noch keines hat. Vorhandene Bilder werden nie überschrieben, am Rezept sonst nichts geändert. In Tandoor bleibt die Namensnennung außen vor, weil das Rezept sonst geändert würde. Sie steht in der Datei `bildnachweis.json` im Ordner `~/Library/Application Support/local.rezept2tandoor/`.
+
 ### Mit Tandoor verbinden
 
 Beim ersten Senden fragt die App nach Adresse und API-Token. Später geht das über „Tandoor verbinden …“ im App-Menü.
@@ -62,7 +89,7 @@ Beim ersten Senden fragt die App nach Adresse und API-Token. Später geht das ü
 Den Token gibt es in Tandoor unter **Einstellungen → API → Neu**. Der Scope bleibt auf `read write`. Tandoor zeigt den Token nur direkt nach dem Anlegen.
 
 - Der Token liegt im Schlüsselbund von macOS und geht nur an die eingetragene Adresse.
-- Rezepte, deren Namen es in Tandoor schon gibt, überspringt Tandoor. Die App nennt sie danach. Neue Tags kommen so also nicht an vorhandene Rezepte.
+- Rezepte, deren Namen es in Tandoor schon gibt, überspringt Tandoor. Die App nennt sie danach. Neue Tags kommen so also nicht an vorhandene Rezepte. Fehlende Bilder lassen sich dort nachholen (siehe Bilder).
 - Tandoor hängt jedem importierten Rezept ein Schlagwort wie „Import 1“ an.
 - Steht vor Tandoor eine eigene Anmeldeseite (z. B. Authelia), klappt das Senden nur, wenn `/api/` davon ausgenommen ist.
 
@@ -89,6 +116,10 @@ Das ZIP-Format von Tandoor kennt keine Kochbücher. Die Rezepte bekommen darin s
 - Die Küche schätzt das Sprachmodell, sie liegt manchmal daneben.
 - Die Tags entstehen beim Lesen. Wer danach in der App Zutaten ändert, sollte sie selbst anpassen.
 - Handschrift ist nicht getestet.
+- **Bilder aus dem Netz sind Vorschläge, keine Garantie.** Im eigenen Test mit 10 Gerichten (Maronensuppe, Pulposalat, Albondigas, Kohlrabi Salat, Bruschetta, Caesar's Salad, Königsberger Klopse, Apfel-Tarte, Rote Linsensuppe, Gurkensalat) fand die App bei 9 ein Bild. Bei 7 davon zeigte es eindeutig das Gericht. Bei 2 war es nur ähnlich: Zum Pulposalat kam ein Garnelensalat statt Oktopus, zur Apfel-Tarte ein Apple Pie mit Vanillesauce. Für Kohlrabi Salat fand die App nichts, und ein erfundenes Gericht bekam erwartungsgemäß kein Bild. Es sind wenige Gerichte, die Quote ist also nur ein Anhaltspunkt. Auch die Prüfung durch das Modell ist nicht fehlerfrei: Bei 11 von Hand bewerteten Treffern ließ es von 5 falschen (Werbung, Person, leere Schüssel, …) eine durch, eine leere Schüssel, und lehnte 2 von 7 passenden ab. Deshalb kommen Bilder für Tandoor erst als Vorschlag und werden nicht ohne Zutun gesetzt.
+- Ein Foto in der Vorlage erkennt die App nur, wenn es als Foto auf der Seite zu erkennen ist (Rand, Farbe, Fläche). Kleine oder angeschnittene Fotos, Fotos ohne Rand auf bunten Seiten und Collagen findet sie eher nicht. Getestet mit Scans, in die Fotos eingesetzt waren, und mit leicht schiefen Seiten, nicht mit echten Kochbuchseiten mit Foto.
+- Die Suche im Netz braucht Zeit, je nach Rechner und Auslastung von Ollama eine bis mehrere Minuten pro Rezept. Sie läuft im Hintergrund, das Lesen neuer Rezepte hat Vorrang.
+- Wikimedia Commons meldet manchmal „zu viel los“. Die App versucht es dann ein paar Mal. Klappt es nicht, steht beim Rezept ein Hinweis statt „kein Bild gefunden“, und man kann es später noch einmal versuchen.
 - Das Senden ist mit Tandoor 2.7.9 getestet. Tandoor 1.5 hat dieselbe Schnittstelle, ist aber nicht getestet.
 
 ## Terminal
@@ -106,6 +137,7 @@ Dasselbe ohne App, das Ergebnis landet als ZIP im Ordner `ausgabe`. Braucht Pyth
 | `-o ORDNER` | Zielordner |
 | `--modell NAME` | anderes Ollama-Modell |
 | `--ollama URL` | Adresse von Ollama, Standard `http://localhost:11434` |
+| `--ohne-netz` | keine Bilder im Netz suchen (Standard: suchen, dabei geht der Name des Gerichts an Wikimedia Commons und Openverse) |
 
 ## Lizenz
 

@@ -48,6 +48,8 @@ final class Ablage: ObservableObject {
     @Published var gesendet: Importergebnis?
     @Published var bilderFrage: [URL]?
     private(set) var ungesichert = false
+    lazy var bilder = BildSucher(ablage: self)
+    lazy var nachruesten = NachruestListe(sucher: bilder)
 
     private var prozess: Process?
     private var laufend: UUID?
@@ -120,6 +122,7 @@ final class Ablage: ObservableObject {
     // MARK: Auswertung, immer ein Auftrag nach dem anderen
 
     private func weiter() {
+        defer { bilder.vorrang(offen > 0) }       // Das Lesen geht vor der Bildsuche
         guard laufend == nil, let i = auftraege.firstIndex(where: {
             if case .wartet = $0.stand { true } else { false }
         }) else { return }
@@ -149,6 +152,7 @@ final class Ablage: ObservableObject {
                 auftraege[j].stand = stand
                 auftraege[j].ergebnisse = ergebnisse
                 if !ergebnisse.isEmpty { ungesichert = true }
+                bilder.neueRezepte(auftraege[j].ergebnisse)
             }
             weiter()
         }
@@ -177,6 +181,7 @@ final class Ablage: ObservableObject {
 
     func aufraeumen() {
         prozess?.terminate()
+        bilder.beenden()
         try? FileManager.default.removeItem(at: arbeitsordner)
     }
 

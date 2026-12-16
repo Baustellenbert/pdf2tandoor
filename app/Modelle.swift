@@ -103,10 +103,11 @@ struct Ergebnis: Codable, Equatable, Identifiable {
     var id = UUID()
     var recipe: Rezept
     var photo: String?
+    var photo_source: BildQuelle?      // gesetzt, wenn das Bild aus dem Netz stammt
     var hints: [String]
     var tag_info: String
 
-    enum CodingKeys: CodingKey { case recipe, photo, hints, tag_info }
+    enum CodingKeys: CodingKey { case recipe, photo, photo_source, hints, tag_info }
 
     /// Für den Export: leere Zutaten entfernen, Reihenfolge neu nummerieren.
     var bereinigt: Ergebnis {

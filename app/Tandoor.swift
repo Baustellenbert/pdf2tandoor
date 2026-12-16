@@ -252,7 +252,7 @@ final class Tandoor: NSObject, URLSessionTaskDelegate {
         return try await lesen(Seite.self, "api/recipe-book-entry/?book=\(buch)&recipe=\(rezept)&page_size=1").count > 0
     }
 
-    private func lesen<T: Decodable>(_ typ: T.Type, _ pfad: String) async throws -> T {
+    func lesen<T: Decodable>(_ typ: T.Type, _ pfad: String) async throws -> T {
         let (status, daten) = try await anfrage(pfad)
         guard status == 200, let antwort = try? JSONDecoder().decode(typ, from: daten) else {
             throw status == 200 ? TandoorFehler("Tandoor antwortet anders als erwartet. Getestet ist die App mit Tandoor 2.7.9.") : Self.unbekannt(status)
@@ -268,19 +268,19 @@ final class Tandoor: NSObject, URLSessionTaskDelegate {
         mutating func feld(_ name: String, _ wert: String) {
             inhalt += Data("--\(grenze)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(wert)\r\n".utf8)
         }
-        mutating func datei(_ feld: String, name: String, _ daten: Data) {
-            inhalt += Data("--\(grenze)\r\nContent-Disposition: form-data; name=\"\(feld)\"; filename=\"\(name)\"\r\nContent-Type: application/zip\r\n\r\n".utf8)
+        mutating func datei(_ feld: String, name: String, typ: String = "application/zip", _ daten: Data) {
+            inhalt += Data("--\(grenze)\r\nContent-Disposition: form-data; name=\"\(feld)\"; filename=\"\(name)\"\r\nContent-Type: \(typ)\r\n\r\n".utf8)
             inhalt += daten + Data("\r\n".utf8)
         }
         var fertig: Data { inhalt + Data("--\(grenze)--\r\n".utf8) }
     }
 
-    private func anfrage(_ pfad: String, formular: Formular? = nil, json: [String: Any]? = nil) async throws -> (Int, Data) {
+    func anfrage(_ pfad: String, formular: Formular? = nil, json: [String: Any]? = nil, methode: String? = nil) async throws -> (Int, Data) {
         var anfrage = URLRequest(url: URL(string: zugang.adresse.absoluteString + "/" + pfad)!)
         anfrage.setValue("Bearer \(zugang.token)", forHTTPHeaderField: "Authorization")
         anfrage.setValue("application/json", forHTTPHeaderField: "Accept")
         if let formular {
-            anfrage.httpMethod = "POST"
+            anfrage.httpMethod = methode ?? "POST"
             anfrage.setValue("multipart/form-data; boundary=\(formular.grenze)", forHTTPHeaderField: "Content-Type")
             anfrage.httpBody = formular.fertig
         } else if let json {

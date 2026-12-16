@@ -27,6 +27,7 @@ struct Rezept2TandoorApp: App {
     var body: some Scene {
         Window("Rezept2Tandoor", id: "haupt") {
             Hauptfenster().environmentObject(AppDelegate.ablage)
+                .environmentObject(AppDelegate.ablage.bilder).environmentObject(AppDelegate.ablage.nachruesten)
         }
         .defaultSize(width: 980, height: 700)
         .commands {
@@ -35,6 +36,8 @@ struct Rezept2TandoorApp: App {
             }
             CommandGroup(after: .newItem) {
                 Button("Kochbuch wählen …") { AppDelegate.ablage.kochbuchOffen = true }.keyboardShortcut("k")
+                Button("Bilder für Tandoor …") { AppDelegate.ablage.bilder.offen = true }.keyboardShortcut("b")
+                Toggle("Bilder im Netz suchen", isOn: Binding(get: { AppDelegate.ablage.bilder.imNetz }, set: { AppDelegate.ablage.bilder.imNetz = $0 }))
             }
         }
     }
@@ -42,6 +45,7 @@ struct Rezept2TandoorApp: App {
 
 struct Hauptfenster: View {
     @EnvironmentObject var ablage: Ablage
+    @EnvironmentObject var bilder: BildSucher
     @State private var oeffnen = false
     @State private var darueber = false
 
@@ -80,6 +84,7 @@ struct Hauptfenster: View {
         } isTargeted: { darueber = $0 }
         .toolbar {
             ToolbarItem { Button("Hinzufügen", systemImage: "plus") { oeffnen = true }.help("PDFs oder Bilder hinzufügen") }
+            ToolbarItem { Button("Bilder für Tandoor", systemImage: "photo.on.rectangle") { bilder.offen = true }.help("Rezepte in Tandoor ohne Bild finden und mit Bildern versehen") }
             ToolbarItem {
                 Button("Als ZIP sichern", systemImage: "square.and.arrow.down") { ablage.sichern() }
                     .disabled(nichtBereit)
@@ -96,6 +101,8 @@ struct Hauptfenster: View {
         .navigationSubtitle(untertitel)
         .sheet(isPresented: $ablage.zugangOffen) { ZugangAnsicht() }
         .sheet(isPresented: $ablage.kochbuchOffen) { KochbuchAnsicht() }
+        .sheet(isPresented: $bilder.offen) { NachruestAnsicht() }
+        .bildHinweise(bilder)
         .alert(sendeTitel, isPresented: .init(get: { ablage.gesendet != nil }, set: { if !$0 { ablage.gesendet = nil } })) {
             Button("Tandoor öffnen") { if let url = Zugang.gemerkteAdresse { NSWorkspace.shared.open(url) } }
             Button("OK", role: .cancel) {}
@@ -123,9 +130,10 @@ struct Hauptfenster: View {
         }
     }
 
-    private var nichtBereit: Bool { ablage.anzahlRezepte == 0 || ablage.offen > 0 || ablage.sendet }
+    private var nichtBereit: Bool { ablage.anzahlRezepte == 0 || ablage.offen > 0 || ablage.sendet || bilder.suchtFuerNeue }
     private var wartegrund: String {
-        ablage.sendet ? "Die Rezepte werden gerade gesendet" : ablage.offen > 0 ? "Erst müssen alle Dateien ausgewertet sein" : "Noch keine Rezepte"
+        ablage.sendet ? "Die Rezepte werden gerade gesendet" : ablage.offen > 0 ? "Erst müssen alle Dateien ausgewertet sein"
+            : bilder.suchtFuerNeue ? "Erst muss die Bildsuche fertig sein, oder du brichst sie bei den Rezepten ab" : "Noch keine Rezepte"
     }
 
     private var sendeTitel: String {
@@ -165,6 +173,7 @@ struct Hauptfenster: View {
 
     private var untertitel: String {
         if ablage.offen > 0 { return "Noch \(ablage.offen) in Arbeit, etwa 1 bis 2 Minuten pro Rezept" }
+        if bilder.suchtFuerNeue { return "\(ablage.anzahlRezepte) Rezept\(ablage.anzahlRezepte == 1 ? "" : "e") · Bilder werden gesucht" }
         return ablage.anzahlRezepte == 0 ? "" : "\(ablage.anzahlRezepte) Rezept\(ablage.anzahlRezepte == 1 ? "" : "e")"
     }
 }
@@ -284,6 +293,7 @@ struct RezeptFelder: View {
                 }.labelsHidden()
             }
             TagFeld(rezept: $ergebnis.recipe, info: ergebnis.tag_info)
+            BildFeld(ergebnis: $ergebnis)
         } header: {
             HStack {
                 Text(ergebnis.recipe.name).font(.title2.bold())
