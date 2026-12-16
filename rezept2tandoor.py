@@ -9,6 +9,7 @@ enthält. Eine einzelne JSON-Datei nimmt dieser Import nicht an.
 """
 import argparse
 import base64
+import difflib
 import io
 import json
 import re
@@ -38,7 +39,7 @@ MAX_CONTEXT = 32768       # Obergrenze für das Kontextfenster des Modells
 MAX_ANSWER = 8192         # Platz für die Antwort
 
 INGREDIENT_LINE = re.compile(
-    r"\s*[•*·-]?\s*(?:\d[\d.,/\s]*[¼-¾⅐-⅞]?|[¼-¾⅐-⅞])(?:\s*[-–]\s*\d+)?\s*"
+    r"\s*[•*·-]?\s*(?:\d[\d.,/⁄\s]*[¼-¾⅐-⅞]?|[¼-¾⅐-⅞])(?:\s*[-–]\s*\d+)?\s*"
     r"(?:g|kg|mg|ml|cl|dl|l|EL|TL|Prisen?|Bund|Dosen?|Pck\.?|Päckchen|Zehen?|Stück|Scheiben?|Tassen?|Becher)\s+\S")
 
 IMAGE_TYPES = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".tif", ".tiff"}
@@ -221,8 +222,25 @@ def split_columns(boxes):
                 above = [b for b in boxes if round((b[1] + b[3]) / 2) > high]
                 below = [b for b in boxes if round((b[1] + b[3]) / 2) < low]
                 left, right = [b for b in part if b[0] < x], [b for b in part if b[0] >= x]
+                left, right, above, below = trim_headings(left, right, above, below)
                 return [block for group in (above, left, right, below) for block in split_columns(group)]
     return [boxes]
+
+
+def trim_headings(left, right, above, below):
+    """Eine einzelne Überschrift unter nur einer Spalte, über der Fließtext der ganzen Breite folgt ("ZUBEREITUNG"
+    links neben den Zutaten der rechten Spalte), gehört zum Text darunter. Sonst steht sie mitten in der Liste."""
+    middle = lambda b: (b[1] + b[3]) / 2
+    shared = [row for row in group_rows(left + right) if any(b in left for b in row) and any(b in right for b in row)]
+    if not shared or not below:
+        return left, right, above, below
+    bottom = min(middle(b) for row in shared for b in row)
+    for column in (left, right):
+        moved = [b for b in column if middle(b) < bottom - 1]
+        if len({round(middle(b)) for b in moved}) == 1 and all(len(b[4]) <= 30 and not b[4][0].isnumeric() for b in moved):
+            below += moved
+            column[:] = [b for b in column if b not in moved]
+    return left, right, above, below
 
 
 def page_text(page):
@@ -243,6 +261,13 @@ def page_text(page):
     return text.replace("\r\n", "\n").strip()
 
 
+def fix_fractions(text):
+    """Verlesene Brüche: "V2", "V/2", "l/2", "1 / 2" und "1/z" statt "1/2". Gilt für Fotos wie für Text aus PDFs."""
+    text = re.sub(r"(?<![\w/.,])(?:[VvYy]/?|[Il|]\s?/\s?)([2-4])(?![\w/.,])", r"1/\1", text)
+    text = re.sub(r"(?<![\w/.,])1\s?/\s?[zZ](?![\w/])", "1/2", text)
+    return re.sub(r"(?<![\w/.,])(\d)\s*/\s*(\d)(?![\w/.,])", r"\1/\2", text)
+
+
 def recognize(picture):
     """Texterkennung von macOS. Gibt Textkästen in Bildanteilen (0 bis 1) zurück."""
     data = encode_jpeg(picture)
@@ -260,6 +285,7 @@ def recognize(picture):
         # häufigster Lesefehler: "Olivenol", "Ol", "ÖI" mit großem i
         text = re.sub(r"\b(Ol|[OÖ]I)\b", "Öl", text)
         text = re.sub(r"((?i:oliven|raps|sonnenblumen|sesam|erdnuss|kokos|pflanzen|speise|nuss|kern|brat))([oO]l|öI)\b", r"\1öl", text)
+        text = fix_fractions(text)
         area = found.boundingBox()
         if text:
             boxes.append((area.origin.x, area.origin.y, area.origin.x + area.size.width,
@@ -324,7 +350,7 @@ def read_pdf(pdf, pages):
     texts = []
     for number in pages:
         page = pdf[number - 1]
-        text = page_text(page)
+        text = fix_fractions(page_text(page))
         if len(text) < MIN_TEXT_CHARS:
             text = picture_text(page.render(scale=3000 / max(page.get_size())).to_pil().convert("RGB"))
         texts.append(text)
@@ -436,7 +462,8 @@ def parse_amount(text):
         return None, ""
     # "1½" -> "1 1/2"
     value = re.sub(r"[¼-¾⅐-⅞]", lambda m: " " + unicodedata.normalize("NFKC", m[0]), original)
-    value = value.replace("⁄", "/")
+    value = re.sub(r"\s*[⁄∕／]\s*|(?<=\d)\s+/\s*(?=\d)|(?<=\d)\s*/\s+(?=\d)", "/", value)
+    value = re.sub(r"^(\d+)\s*-\s*(\d+/\d+)$", r"\1 \2", value.strip())    # "1-1/2" ist anderthalb, kein Bereich
     number = r"(\d+\s+\d+/\d+|\d+/\d+|\d+(?:[.,]\d+)?)"
     m = re.fullmatch(rf"\s*(?:ca\.?\s*)?{number}(?:\s*(?:-|–|—|bis)\s*{number})?\s*", value)
     if not m:
@@ -487,6 +514,11 @@ def clean(raw):
             if m:
                 item["menge"] = m[1].strip()
     raw["zutaten"] = split_lists(raw["zutaten"])
+    # Der Rezeptname steht über der Liste (oder als Seitenkopf mittendrin) und ist keine Zutat
+    raw["zutaten"] = [i for i in raw["zutaten"] if not (is_title(i["name"], raw["name"]) and not i["menge"].strip() and not i["einheit"].strip())]
+    for item in raw["zutaten"]:
+        if is_title(item["gruppe"], raw["name"]):
+            item["gruppe"] = ""
     for step in raw["schritte"]:
         if step["titel"].strip(" :").lower() in ("zubereitung", "anleitung", "preparation"):
             step["titel"] = ""
@@ -509,24 +541,142 @@ def split_lists(items):
 def ingredient_lines(source):
     """Zeilen zwischen den Überschriften "Zutaten" und "Zubereitung"."""
     m = re.search(r"(?ims)^\s*zutaten\b[^\n]*\n(.*?)^\s*(?:zubereitung|anleitung|so geht)", source)
-    return [line.strip() for line in m[1].splitlines() if line.strip()] if m else []
+    if not m:
+        return []
+    blocks = re.split(r"\n\s*\n", m[1].strip())
+    # Bei zwei Spalten steht der Rezeptname (und Bildrauschen) als letzter Block vor "So geht's", nicht in der Liste
+    if len(blocks) > 1 and len(blocks[-1].splitlines()) <= 2 and not re.search(
+            rf"(?m)^\s*{AMOUNT}|\|\s*{AMOUNT}\s*{UNITS}", blocks[-1]):
+        blocks.pop()
+    return [line.strip() for block in blocks for line in block.splitlines() if line.strip()]
+
+
+def is_title(text, title):
+    """Ist das der Rezeptname, auch als "Für die Maronensuppe", mit Seitenzahl oder leicht verlesen?"""
+    text = re.sub(r"^(?:zutaten\s+)?(?:für\s+(?:die|den|das)\s+)?", "", text.strip(), flags=re.I)
+    a, b = normalize(re.sub(r"[\d\s.|-]+$", "", text)), normalize(title)
+    return bool(b) and (a == b or len(a) >= 12 and difflib.SequenceMatcher(None, a, b).ratio() >= 0.8)
+
+
+AMOUNT = (r"(?:\d+\s+\d+/\d+|\d+/\d+|\d+(?:[.,]\d+)?\s?[¼-¾⅐-⅞]?|[¼-¾⅐-⅞])"
+          r"(?:\s*(?:-|–|bis)\s*(?:\d+/\d+|\d+(?:[.,]\d+)?))?")
+UNITS = (r"(?:kg|mg|ml|cl|dl|g|l|EL|TL|Prisen?|Bunde?|Dosen?|Pck\.?|Päckchen|Zehen?|Stck\.?|Stk\.?|Stücke?|Scheiben?|Tassen?|"
+         r"Becher|Tropfen|Fl\.|Knollen?|Köpfe|Kopf|Gläser|Glas|Flaschen?|Tuben?|Msp\.?|Handvoll|Schuss|Spritzer|Zweige?|Stängel|Blätter|Blatt)(?![^\W\d_])")
+NOT_FOOD = r"\s*(?:°|%|min|Min|Minuten|Std|Stunden|Sek|cm|mm|Personen|Portionen|Uhr)"
+CONNECTORS = ("von", "vom", "in", "im", "bei", "auf", "ca", "ca.", "etwa", "je", "à", "pro", "bis", "oder", "mit", "für", "aus", "zu")
+
+
+def food_item(line, name, amount="", unit="", note=""):
+    """Zutat aus Teilen einer gedruckten Zeile. "Zwiebel (groß), gehackt" wird zu Name "Zwiebel" und Notiz "groß, gehackt"."""
+    m = re.fullmatch(r"([^,(]+?)\s*(?:\(([^)]*)\))?\s*(?:,\s*(.*))?", name.strip(" ,;"))
+    if not m:
+        return None
+    note = ", ".join(x.strip() for x in (m[2], m[3], note) if x and x.strip())
+    return {"zeile": " ".join(line.split()), "gruppe": "", "menge": amount.strip(), "einheit": unit or "", "name": m[1].strip(), "notiz": note}
+
+
+def table_items(line):
+    """"Zwiebel | 1 Stck. Knoblauch | 2 Zehen": Zeilen, in die zwei Tabellenzeilen zusammengelaufen sind."""
+    parts = [p.strip() for p in line.split("|")]
+    items, name = [], parts[0]
+    for number, part in enumerate(parts[1:], 1):
+        m = re.match(rf"({AMOUNT})\s*({UNITS})?\s*(?:\(([^)]*)\))?\s*(.*)", part)
+        last = number == len(parts) - 1
+        if m and (m[4] if not last else True):
+            item = food_item(f"{name} | {part[:m.start(4)]}", name, m[1], m[2], m[3] or "")
+            if last and m[4]:
+                item["notiz"] = ", ".join(x for x in (item["notiz"], m[4]) if x)
+            name = m[4]
+        elif last:
+            item = food_item(f"{name} | {part}", name, note=part)
+        else:
+            return []
+        if not item:
+            return []
+        items.append(item)
+    return items
+
+
+def segments(line):
+    """Zerlegt eine Zeile der Zutatenliste in einzelne Zutaten. Leer, wenn das nicht eindeutig geht."""
+    if "|" in line:
+        return table_items(line)
+    masked = re.sub(r"\([^)]*\)", lambda m: " " * len(m[0]), line)
+    starts = []
+    for m in re.finditer(rf"(?<![\w/.,-])({AMOUNT})(?=\s|$|{UNITS})", masked):
+        before = masked[:m.start()].split()
+        if re.match(NOT_FOOD, masked[m.end():]):
+            continue
+        if not starts and m.start() == 0 or starts and before and before[-1].lower().strip(",") not in CONNECTORS:
+            starts.append(m.start())
+    if not starts:      # Name zuerst: "Mehl 200 g Zucker 100 g"
+        pattern = rf"([^\d|,;]+?)\s+({AMOUNT})\s*({UNITS})"
+        if re.sub(pattern, "", masked).strip(" ,;"):
+            return []
+        return [food_item(m[0], m[1], m[2], m[3]) for m in re.finditer(pattern, line)]
+    items = []
+    for start, end in zip(starts, starts[1:] + [len(line)]):
+        text = re.sub(r"\s*(?:und|sowie|&|,|;)\s*$", "", line[start:end].strip())
+        m = re.fullmatch(rf"({AMOUNT})\s*({UNITS})?\s*([^\W\d_].*)", text)
+        item = m and food_item(text, m[3], m[1], m[2])
+        if not item:
+            return []
+        items.append(item)
+    return items
+
+
+def covering(item, items, keys=("zeile", "name", "notiz")):
+    """Stelle in items, an der die Zutat schon steht, sonst None. Bei Zeilen mit mehreren Zutaten zählt die
+    Zeile nicht (keys ohne "zeile"), sie enthält ja auch die Zutat, die das Modell ausgelassen hat."""
+    wanted = [w for w in words(item["name"]) if w.isalpha() and w not in ("und", "oder", "von", "vom", "mit")]
+    for i, other in enumerate(items):
+        seen = words(" ".join(other[key] for key in keys))
+        if wanted and all(any(same_word(w, s) for s in seen) for w in wanted):
+            return i
+    return None
 
 
 def add_missed(raw, source):
-    """Trägt vergessene Zutaten ohne Mengenangabe nach. Gibt die Zeilen zurück."""
-    added, position = [], 0
+    """Trägt Zutaten nach, die das Modell ausgelassen hat, z. B. die zweite einer Zeile "5 Eigelb, 5 Eiweiß".
+    Gibt die nachgetragenen Zeilen zurück."""
+    added, position, group = [], 0, ""
     for line in ingredient_lines(source):
         hits = [i for i, item in enumerate(raw["zutaten"]) if normalize(line) in normalize(item["zeile"])
                 or normalize(line) == normalize(item["gruppe"])]
+        parts, key = segments(line), lambda text: normalize(text).replace(",", "")
         if hits:
-            position = hits[-1] + 1
+            position, group = hits[-1] + 1, raw["zutaten"][hits[-1]]["gruppe"]
+            if len(parts) < 2:
+                continue
+        elif is_title(line, raw["name"]):         # Rezeptname neben der Liste oder als Seitenkopf mitten darin
+            continue
+        elif any(normalize(i["gruppe"]) == normalize(line.rstrip(": ")) for i in raw["zutaten"]):
+            group = next(i["gruppe"] for i in raw["zutaten"] if normalize(i["gruppe"]) == normalize(line.rstrip(": ")))
+            continue
         elif not re.search(r"[\d¼-¾⅐-⅞:]", line) and len(line) <= 40 and raw["zutaten"]:
             name, _, note = line.partition("|")
-            group = raw["zutaten"][position - 1]["gruppe"] if position else ""
-            raw["zutaten"].insert(position, {"zeile": line, "gruppe": group, "menge": "", "einheit": "",
-                                             "name": name.strip(), "notiz": note.strip()})
+            parts = [{"zeile": line, "gruppe": "", "menge": "", "einheit": "", "name": name.strip(), "notiz": note.strip()}]
+        # Bei mehreren Zutaten in einer Zeile zählen nur Einträge, die zu dieser Zeile gehören ("Milch" gibt es auch anderswo)
+        own = [i for i, item in enumerate(raw["zutaten"]) if len(parts) < 2 or (key(item["zeile"]) in key(line)
+               or key(line) in key(item["zeile"])) and abs(i - (hits[0] if hits else position)) <= len(parts)]
+        for part in parts:
+            found = covering(part, [raw["zutaten"][i] for i in own], ("name", "notiz") if len(parts) > 1 else ("zeile", "name", "notiz"))
+            found = None if found is None else own[found]
+            if found is not None:
+                position = found + 1
+                if len(parts) > 1:      # bei zwei Zutaten in einer Zeile stimmen Einheit und Zeile oft nicht
+                    item = raw["zutaten"][found]
+                    if normalize(item["einheit"]) not in normalize(part["zeile"]):
+                        item["einheit"] = part["einheit"]
+                    if normalize(item["menge"]) not in normalize(part["zeile"]):
+                        item["menge"] = part["menge"]
+                    if key(item["zeile"]) == key(line) or normalize(item["name"]) not in normalize(item["zeile"]):
+                        item["zeile"] = part["zeile"]
+                continue
+            part["gruppe"] = group
+            raw["zutaten"].insert(position, part)
             position += 1
-            added.append(line)
+            added.append(part["zeile"])
     return added
 
 
@@ -636,8 +786,16 @@ def find_missed(raws, source):
     """Zeilen, die wie eine Zutat mit Menge aussehen, aber in keinem Rezept gelandet sind."""
     found = normalize(" ".join(i["zeile"] + " " + i["gruppe"] for raw in raws for i in raw["zutaten"]))
     inside = ingredient_lines(source) if len(raws) == 1 else []
+    items = [i for raw in raws for i in raw["zutaten"]]
+
+    def handled(line):      # Portionsangabe, Zwischenüberschrift, Rezeptname oder zusammengelaufene Zeile, deren Zutaten alle da sind
+        parts = segments(line.strip())
+        return re.match(r"(?i)\s*für\s+(?:ca\.?\s*)?\d", line) is not None \
+            or any(normalize(i["gruppe"]) == normalize(line.rstrip(": ")) for i in items) \
+            or len(raws) == 1 and is_title(line, raws[0]["name"]) or bool(parts) and all(covering(p, items, ("name", "notiz")) is not None for p in parts)
+
     return [line.strip() for line in source.splitlines()
-            if (INGREDIENT_LINE.match(line) or line.strip() in inside) and normalize(line) not in found]
+            if (INGREDIENT_LINE.match(line) or line.strip() in inside) and normalize(line) not in found and not handled(line)]
 
 
 def find_doubts(raw, source):
