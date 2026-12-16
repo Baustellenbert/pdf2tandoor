@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Liest Rezepte aus PDFs und Bildern und schreibt sie als Importdatei für Tandoor.
 
-Alles läuft lokal: Fotos und Scans liest die Texterkennung von macOS, ein Modell
-in Ollama ordnet den Text. Das Modell bekommt nie die Bilder selbst, weil es bei
-Bildern ohne lesbaren Text Rezepte erfindet. Tandoor (Importieren > App > Tandoor) erwartet
+Das Lesen läuft lokal: Fotos und Scans liest die Texterkennung von macOS, ein Modell
+in Ollama ordnet den Text. Das Modell bekommt die Bilder nie zum Lesen, weil es bei
+Bildern ohne lesbaren Text Rezepte erfindet, sondern nur, um Fotos des Gerichts zu prüfen (bilder.py).
+Fehlt ein Foto, sucht bilder.py ein freies im Netz. Dabei geht nur der Gerichtsname hinaus. Tandoor (Importieren > App > Tandoor) erwartet
 ein ZIP, das pro Rezept ein weiteres ZIP mit recipe.json und optional einem Bild
 enthält. Eine einzelne JSON-Datei nimmt dieser Import nicht an.
 """
@@ -25,11 +26,11 @@ from pathlib import Path
 
 import pillow_heif
 import pypdfium2 as pdfium
-import pypdfium2.raw as pdfium_c
 import Vision
 from Foundation import NSData
 from PIL import Image, ImageOps
 
+import bilder
 import tags
 
 pillow_heif.register_heif_opener()   # Fotos vom iPhone
@@ -375,30 +376,6 @@ def encode_jpeg(picture):
     buffer = io.BytesIO()
     picture.save(buffer, "JPEG", quality=88)
     return buffer.getvalue()
-
-
-def find_photo(pdf, pages):
-    """Größtes eingebettetes Bild der Rezeptseiten, aber kein Scan der ganzen Seite."""
-    best, best_area = None, 0
-    for number in pages:
-        page = pdf[number - 1]
-        width, height = page.get_size()
-        for item in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE]):
-            left, bottom, right, top = item.get_bounds()
-            area = (right - left) * (top - bottom)
-            if area <= best_area or area > 0.85 * width * height:
-                continue
-            try:
-                picture = item.get_bitmap(render=True).to_pil()
-            except pdfium.PdfiumError:
-                continue
-            if min(picture.size) >= 200:
-                best, best_area = picture, area
-    if best is None:
-        return None
-    best = best.convert("RGB")
-    best.thumbnail((1600, 1600))
-    return encode_jpeg(best)
 
 
 # --- Modell ------------------------------------------------------------------
@@ -848,12 +825,41 @@ def format_ingredient(i):
     return f"  {amount:>7} {unit:<8} {i['food']['name']}{note}"
 
 
+def bild_text(result):
+    if not result["photo"]:
+        return "ohne Bild"
+    return f"mit Bild aus dem Netz ({bilder.credit_text(result['photo_source'])})" if result["photo_source"] else "mit Bild aus der Vorlage"
+
+
+def add_credit(result):
+    """Hängt die Namensnennung für ein Bild aus dem Netz an die Beschreibung, die CC-Lizenzen verlangen."""
+    if not (result["photo"] and result.get("photo_source")):
+        return
+    recipe, credit = result["recipe"], bilder.credit_text(result["photo_source"])
+    if credit not in recipe["description"]:
+        recipe["description"] = f"{clip(recipe['description'], 510 - len(credit))}\n\n{credit}" if recipe["description"] else credit
+
+
+def search_missing(results, args):
+    """Sucht im Netz ein Bild für Rezepte ohne eines. Fehlschläge werden als Hinweis vermerkt."""
+    state = {}
+    for result in (r for r in results if not r["photo"]):
+        try:
+            photo, info = bilder.web_image(result["recipe"]["name"], args.modell, args.ollama, True, state)
+        except (bilder.OhneNetz, bilder.QuelleFehler, bilder.ModellFehler) as e:
+            result["hints"].append(f"Bild im Netz nicht gesucht: {e}")
+            continue
+        if photo:
+            result["photo"], result["photo_source"] = photo, info
+            add_credit(result)
+
+
 def print_recipe(result):
     recipe = result["recipe"]
     print(f"\n{recipe['name']}")
     print(f"  {recipe['servings']} {recipe['servings_text']} | Arbeitszeit {recipe['working_time']} min | "
           f"Wartezeit {recipe['waiting_time']} min | {len(recipe['steps'])} Schritte | "
-          f"{'mit Bild' if result['photo'] else 'ohne Bild'}")
+          f"{bild_text(result)}")
     print(f"  Tags: {', '.join(k['name'] for k in recipe['keywords'])}")
     if result["tag_info"]:
         print(f"  {result['tag_info']}")
@@ -891,11 +897,20 @@ def write_output(results, folder):
     return target
 
 
+def original_photo(pdf, paths, pages, raw, single, args):
+    """Foto des Gerichts aus der Vorlage (PDF-Seiten, Scan oder Foto der Seite), sonst None."""
+    if pdf is not None:
+        own = [p for p in raw["seiten"] if p in pages] or (pages if single else [])
+        return bilder.original_photo(pdf, [], own, raw["name"], args.modell, args.ollama) if own else None
+    own = [paths[p - 1] for p in raw["seiten"] if 1 <= p <= len(paths)] or (paths if single else [])
+    return bilder.original_photo(None, own, [], raw["name"], args.modell, args.ollama) if own else None
+
+
 def process(paths, args):
     """Wertet ein PDF oder ein bzw. mehrere zusammengehörige Bilder aus.
 
-    Gibt pro Rezept {"recipe": Tandoor-Daten, "photo": JPEG oder None, "hints": Hinweise,
-    "tag_info": warum Ernährungs-Tags fehlen} zurück.
+    Gibt pro Rezept {"recipe": Tandoor-Daten, "photo": JPEG oder None, "photo_source": None (ein Bild aus dem Netz
+    trägt hier seine Quelle), "hints": Hinweise, "tag_info": warum Ernährungs-Tags fehlen} zurück.
     """
     pdf, pages = None, []
     if paths[0].suffix.lower() in IMAGE_TYPES:
@@ -924,10 +939,10 @@ def process(paths, args):
     for raw, added in zip(raws, added_lines):
         hints = find_doubts(raw, plain)
         hints += [f"vom Modell übersehen und nachgetragen: „{line}“" for line in added]
-        photo = pdf and find_photo(pdf, [p for p in raw["seiten"] if p in pages] or (pages if len(raws) == 1 else []))
+        photo = original_photo(pdf, paths, pages, raw, len(raws) == 1, args)
         recipe = to_tandoor(raw)
         tag_info, tag_hints = add_tags(recipe, raw, plain, len(raws) == 1, not missed, args)
-        results.append({"recipe": recipe, "photo": photo, "hints": hints + tag_hints, "tag_info": tag_info})
+        results.append({"recipe": recipe, "photo": photo, "photo_source": None, "hints": hints + tag_hints, "tag_info": tag_info})
     results[-1]["hints"] += [f"möglicherweise übersehene Zutat: „{line}“" for line in missed]
     return results
 
@@ -959,6 +974,7 @@ def pack_for_app(target):
         recipe["servings_text"] = clip(recipe["servings_text"], 32)
         for key in ("working_time", "waiting_time"):
             recipe[key] = max(0, recipe[key])
+        add_credit(result)
         names = dict.fromkeys(clip(k["name"], 64) for k in recipe["keywords"])
         recipe["keywords"] = [{"name": name, "description": ""} for name in names if name]
         # In der App geleerte Schritte weglassen, der erste trägt die Zutaten
@@ -985,11 +1001,22 @@ def main():
     parser.add_argument("--seiten", help="bei PDFs nur diese Seiten auswerten, z. B. 1-3,7")
     parser.add_argument("--modell", default="gemma4:e4b", help="Ollama-Modell (Standard: gemma4:e4b)")
     parser.add_argument("--ollama", default="http://localhost:11434", help="Adresse von Ollama")
+    parser.add_argument("--ohne-netz", action="store_true",
+                        help="keine Bilder im Netz suchen (sonst geht der Name des Gerichts an Wikimedia Commons und Openverse)")
     parser.add_argument("--json", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--bildsuche", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--openverse-pruefen", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--ausfuehrlich", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--packen", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.packen:
         return pack_for_app(args.packen)
+    if args.openverse_pruefen:
+        print(json.dumps(bilder.openverse_check()))
+        return 0
+    if args.bildsuche:
+        bilder.run_batch(args.modell, args.ollama, True, sys.stdin, sys.stdout, args.ausfuehrlich)
+        return 0
     if not args.dateien:
         parser.error("Bitte mindestens eine Datei angeben")
 
@@ -1009,6 +1036,8 @@ def main():
             failed += 1
             print(f"  Fehler: {e}", file=sys.stderr)
             continue
+        if not args.ohne_netz:
+            search_missing(found, args)
         for result in found:
             print_recipe(result)
         results += found

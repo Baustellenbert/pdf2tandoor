@@ -24,7 +24,8 @@ iconutil -c icns -o "$BAU/AppIcon.icns" "$BAU/AppIcon.iconset"
 
 echo "3/4 App kompilieren"
 xcrun swiftc -sdk "$SDK" -parse-as-library -swift-version 5 -O -target "$(uname -m)-apple-macos14.0" \
-  -o "$BAU/Rezept2Tandoor" App.swift Ablage.swift Modelle.swift Tandoor.swift ZugangAnsicht.swift KochbuchAnsicht.swift
+  -o "$BAU/Rezept2Tandoor" App.swift Ablage.swift Modelle.swift Tandoor.swift ZugangAnsicht.swift KochbuchAnsicht.swift \
+  BildAnsicht.swift BildSuche.swift NachruestListe.swift NachruestAnsicht.swift TandoorBilder.swift OpenverseKonto.swift
 
 echo "4/4 Zusammensetzen"
 rm -rf "$ZIEL"
