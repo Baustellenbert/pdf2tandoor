@@ -20,11 +20,15 @@ ollama pull gemma4:e4b
 Es gibt keinen fertigen Download, die App wird aus dem Quellcode gebaut. Das braucht die Xcode Command Line Tools und Python ab 3.10:
 
 ```bash
+git clone https://github.com/Baustellenbert/pdf2tandoor.git
+cd pdf2tandoor
 app/bauen.sh
 ```
 
 Das Skript erwartet Python 3.12 von Homebrew. Ein anderes gibt man mit `PYTHON=/pfad/zu/python3 app/bauen.sh` an.
 Die fertige `Rezept2Tandoor.app` liegt danach neben dieser Anleitung und gehört in den Ordner „Programme“.
+
+Am besten baut man sie auf dem Mac, auf dem sie laufen soll: Auf einem Mac mit älterem macOS als dem des Build-Macs startet sie unter Umständen nicht.
 
 ## Benutzung
 

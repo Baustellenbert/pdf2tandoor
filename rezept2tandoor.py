@@ -274,6 +274,15 @@ def overlaps(a, b):
     return width > 0 and height > 0 and width * height > 0.2 * smaller
 
 
+def without_umlauts(text):
+    """Vergleichsform, in der "Soße" und das verlesene "Sobe" gleich sind."""
+    return re.sub(r"\s", "", text).lower().translate(str.maketrans("äöüß", "aoub"))
+
+
+def count_umlauts(text):
+    return len(re.findall("[äöüß]", text.lower()))
+
+
 def picture_text(picture):
     """Text eines Fotos in Leserichtung. Getrennte Tabellenspalten werden mit | markiert."""
     boxes = recognize(picture)
@@ -287,8 +296,13 @@ def picture_text(picture):
             if low < 0.01 or high > 0.99:     # am Rand angeschnitten
                 continue
             box = (left, 1 - bottom + low * (bottom - top), right, 1 - bottom + high * (bottom - top), text)
-            if not any(overlaps(box, other) for other in boxes):
+            known = [k for k, other in enumerate(boxes) if overlaps(box, other)]
+            if not known:
                 boxes.append(box)
+            for k in known:
+                # Auf der ganzen Seite gehen Umlaute in Überschriften verloren: "HACKBALLCHEN", "SOBE"
+                if without_umlauts(text) == without_umlauts(boxes[k][4]) and count_umlauts(text) > count_umlauts(boxes[k][4]):
+                    boxes[k] = (*boxes[k][:4], text)
     # auf die Maße einer A4-Seite bringen, quer gedruckten Text am Rand weglassen
     height, width = 842, 842 * picture.width / picture.height
     boxes = [(b[0] * width, b[1] * height, b[2] * width, b[3] * height, b[4]) for b in boxes]

@@ -151,7 +151,7 @@ TEILSTUECK = re.compile(r"^(.{3,}?)(blatt|blätter|zweige?|stängel|würfel|sche
                         r"|schale|abrieb|saft|knollen?|zehen?|stangen?|kopf|köpfe)$")
 
 # Mengen, Verpackungen und Ähnliches im Namen der Zutat
-NEUTRAL = set("""dose dosen glas gläser bund pck packung päckchen stück stücke scheibe scheiben zehe zehen blatt blätter stange stangen
+NEUTRAL = set("""oelek olek ulek dose dosen glas gläser bund pck packung päckchen stück stücke scheibe scheiben zehe zehen blatt blätter stange stangen
     zweig zweige stiel stiele kopf köpfe knolle knollen prise prisen spritzer schuss handvoll becher würfel tube flasche
     größe type typ m l xl s bio tk art sorte sorten abrieb schale saft zeste zesten zum für die den das der und oder mit
     von vom aus ohne nach bedarf belieben geschmack garnieren braten anbraten servieren bestreuen bestäuben dekorieren einfetten
