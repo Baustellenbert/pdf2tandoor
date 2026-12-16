@@ -378,7 +378,7 @@ def check_address(url):
         raise QuelleFehler("Bildadresse zeigt ins lokale Netz")
 
 
-def fetch(url, limit=2_000_000, tries=3):
+def fetch(url, limit=2_000_000, tries=3, headers=None, post=None):
     """Lädt eine Adresse seriell und mit Pausen, wartet bei 429 und 503 und gibt die Bytes zurück."""
     host = urllib.parse.urlsplit(url).hostname or ""
     for attempt in range(tries):
@@ -387,7 +387,7 @@ def fetch(url, limit=2_000_000, tries=3):
         if pause > 0:
             time.sleep(pause)
         _LAST[host] = time.monotonic()
-        request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"})
+        request = urllib.request.Request(url, data=post, headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity", **(headers or {})})
         try:
             with _OPENER.open(request, timeout=30) as response:
                 data = response.read(limit + 1)
@@ -410,10 +410,10 @@ def fetch(url, limit=2_000_000, tries=3):
         return data
 
 
-def fetch_json(url):
+def fetch_json(url, headers=None):
     for attempt in range(4):
         try:
-            data = json.loads(fetch(url))
+            data = json.loads(fetch(url, headers=headers))
         except json.JSONDecodeError:
             raise QuelleFehler("Die Quelle antwortet nicht verständlich")
         error = data.get("error", {}) if isinstance(data, dict) else {}
@@ -508,10 +508,80 @@ def search_commons(term, limit=10):
     return found
 
 
+# --- Openverse-Konto (freiwillig) ----------------------------------------------
+#
+# Ohne Konto gilt das anonyme Limit (100 pro Minute, 1000 am Tag, geteilt mit allen im selben Netz).
+# Wer sich bei Openverse registriert hat, gibt Client-ID und Secret über die Umgebung mit
+# (OPENVERSE_CLIENT_ID, OPENVERSE_CLIENT_SECRET) und bekommt ein Token. Die Zugangsdaten gehen nur an api.openverse.org.
+
+OPENVERSE = "https://api.openverse.org/v1/"
+_LOGIN = {"token": None, "bis": 0.0, "fehler": ""}
+
+
+def openverse_credentials():
+    import os
+    ident, secret = os.environ.get("OPENVERSE_CLIENT_ID", "").strip(), os.environ.get("OPENVERSE_CLIENT_SECRET", "").strip()
+    return (ident, secret) if ident and secret else None
+
+
+def openverse_token():
+    """Ein gültiges Token, oder None ohne Zugangsdaten und bei einer abgelehnten Anmeldung (dann läuft es anonym weiter)."""
+    credentials = openverse_credentials()
+    if not credentials or _LOGIN["fehler"]:
+        return None
+    if _LOGIN["token"] and time.monotonic() < _LOGIN["bis"]:
+        return _LOGIN["token"]
+    body = urllib.parse.urlencode({"grant_type": "client_credentials", "client_id": credentials[0],
+                                   "client_secret": credentials[1]}).encode()
+    try:
+        data = json.loads(fetch(OPENVERSE + "auth_tokens/token/", limit=100_000, tries=2, post=body,
+                                headers={"Content-Type": "application/x-www-form-urlencoded"}))
+        token, valid = str(data["access_token"]), int(data.get("expires_in") or 3600)
+    except QuelleFehler as e:
+        if e.code in (400, 401, 403):
+            _LOGIN["fehler"] = ("Openverse hat die Anmeldung abgelehnt. Stimmen Client-ID und Secret, "
+                                "und ist die E-Mail-Adresse bei Openverse bestätigt?")
+        else:
+            raise
+        return None
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+        _LOGIN["fehler"] = "Openverse hat auf die Anmeldung unverständlich geantwortet."
+        return None
+    _LOGIN["token"], _LOGIN["bis"] = token, time.monotonic() + valid * 0.9
+    return token
+
+
+def openverse_check():
+    """Für die App: Klappt die Anmeldung? Gibt ein Dictionary mit ok, grund und dem Kontingent zurück."""
+    if not openverse_credentials():
+        return {"ok": False, "grund": "Client-ID oder Secret fehlt."}
+    try:
+        token = openverse_token()
+        if not token:
+            return {"ok": False, "grund": _LOGIN["fehler"]}
+        info = json.loads(fetch(OPENVERSE + "rate_limit/", limit=100_000, headers={"Authorization": f"Bearer {token}"}))
+    except OhneNetz as e:
+        return {"ok": False, "grund": f"Keine Verbindung zu Openverse ({e})"}
+    except (QuelleFehler, json.JSONDecodeError) as e:
+        return {"ok": False, "grund": str(e)}
+    if not isinstance(info, dict):
+        return {"ok": False, "grund": "Openverse hat unverständlich geantwortet."}
+    return {"ok": True, "grund": "", "verifiziert": bool(info.get("verified")), "modell": str(info.get("rate_limit_model", ""))}
+
+
 def search_openverse(term, limit=12):
     query = {"q": term, "license": ",".join(sorted(ERLAUBT)), "category": "photograph", "mature": "false",
              "page_size": limit}
-    data = fetch_json("https://api.openverse.org/v1/images/?" + urllib.parse.urlencode(query))
+    token = openverse_token()
+    try:
+        data = fetch_json(OPENVERSE + "images/?" + urllib.parse.urlencode(query),
+                          headers={"Authorization": f"Bearer {token}"} if token else None)
+    except QuelleFehler as e:
+        if token and e.code in (401, 403):      # Token abgelehnt: ohne Konto weitermachen statt aufzugeben
+            _LOGIN.update(token=None, fehler="Openverse hat das Token abgelehnt, die Suche läuft ohne Konto weiter.")
+            data = fetch_json(OPENVERSE + "images/?" + urllib.parse.urlencode(query))
+        else:
+            raise
     found = []
     for item in data.get("results", []):
         key = item.get("license", "")
@@ -614,7 +684,7 @@ def run_batch(model, host, use_openverse, lines, out, verbose=False):
         if not line.strip():
             continue
         job = json.loads(line)
-        answer = {"id": job["id"], "bild": None, "quelle": None, "grund": "", "fehler": ""}
+        answer = {"id": job["id"], "bild": None, "quelle": None, "grund": "", "fehler": "", "anmeldung": ""}
         try:
             photo, info = web_image(job["name"], model, host, use_openverse, state, log)
             if photo:
@@ -627,4 +697,5 @@ def run_batch(model, host, use_openverse, lines, out, verbose=False):
             answer["fehler"], answer["grund"] = "modell", str(e)
         except QuelleFehler as e:
             answer["fehler"], answer["grund"] = "quelle", str(e)
+        answer["anmeldung"] = _LOGIN["fehler"]
         print(json.dumps(answer), file=out, flush=True)

@@ -7,6 +7,7 @@ struct NachruestAnsicht: View {
     @EnvironmentObject var sucher: BildSucher
     @Environment(\.dismiss) private var schliessen
     @State private var filter = Filter.vorschlaege
+    @State private var kontoOffen = false
 
     enum Filter: String, CaseIterable, Identifiable {
         case vorschlaege = "Vorschläge", offen = "Offen", keineBilder = "Ohne Treffer", abgelehnt = "Abgelehnt"
@@ -40,6 +41,7 @@ struct NachruestAnsicht: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            Button("Openverse-Konto …", systemImage: "person.crop.circle") { kontoOffen = true }.buttonStyle(.link)
             steuerung
             if liste.eintraege.isEmpty {
                 ContentUnavailableView(liste.laedt ? "Rezepte werden gelesen …" : "Noch nichts geladen",
@@ -57,6 +59,7 @@ struct NachruestAnsicht: View {
         .frame(minWidth: 720, idealWidth: 780, minHeight: 560, idealHeight: 640)
         .task { await liste.laden() }
         .bildHinweise(sucher)
+        .sheet(isPresented: $kontoOffen) { OpenverseAnsicht() }
         .alert("Hinweis", isPresented: .init(get: { liste.meldung != nil }, set: { if !$0 { liste.meldung = nil } })) {
             Button("OK") {}
         } message: { Text(liste.meldung ?? "") }

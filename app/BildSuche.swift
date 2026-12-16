@@ -8,6 +8,7 @@ struct BildAntwort: Decodable {
     var quelle: BildQuelle?
     var grund: String
     var fehler: String
+    var anmeldung: String?       // Openverse hat die Zugangsdaten abgelehnt (Text), sonst leer
 }
 
 /// Startet die Engine im Bildsuch-Modus und fragt sie rezeptweise. Ein Prozess für viele Rezepte,
@@ -40,6 +41,9 @@ final class BildLaeufer {
         let p = Process()
         p.executableURL = Bundle.main.resourceURL!.appendingPathComponent("werkzeug/rezept2tandoor")
         p.arguments = ["--bildsuche", "--modell", Ablage.modell]
+        if let konto = OpenverseKonto.laden() {
+            p.environment = ProcessInfo.processInfo.environment.merging(konto.umgebung) { $1 }
+        }
         let aus = Pipe(), hinein = Pipe()
         p.standardOutput = aus
         p.standardInput = hinein
@@ -95,6 +99,7 @@ final class BildSucher: ObservableObject {
     @Published var hinweisOffen = false                // einmaliger Hinweis, was nach außen geht
     @Published var meldung: String?
     @Published var offen = false                       // Fenster "Bilder für Tandoor"
+    @Published var kontoOffen = false                  // Fenster "Openverse-Konto"
     /// Rezepte aus Tandoor, die gerade gesucht werden dürfen (siehe NachruestListe).
     var tandoorAufgaben: () -> [Aufgabe] = { [] }
     var tandoorErgebnis: (Int, BildAntwort) -> Void = { _, _ in }
@@ -106,6 +111,7 @@ final class BildSucher: ObservableObject {
     private var schleife: Task<Void, Never>?
     private let laeufer = BildLaeufer()
     private var fehlerInFolge = 0
+    private var anmeldungGemeldet = ""
 
     init(ablage: Ablage) { self.ablage = ablage }
 
@@ -183,6 +189,13 @@ final class BildSucher: ObservableObject {
         weiter()
     }
 
+    /// Openverse-Konto neu eingetragen oder entfernt: Die Engine startet beim nächsten Rezept mit den neuen Daten.
+    func kontoGeaendert() {
+        anmeldungGemeldet = ""
+        laeufer.beenden()
+        weiter()
+    }
+
     func beenden() {
         schleife?.cancel()
         laeufer.beenden()
@@ -224,6 +237,10 @@ final class BildSucher: ObservableObject {
             do {
                 let antwort = try await laeufer.suchen(id: aufgabe.id, name: aufgabe.name)
                 fehlerInFolge = 0
+                if let text = antwort.anmeldung, !text.isEmpty, text != anmeldungGemeldet {
+                    anmeldungGemeldet = text
+                    meldung = text + " Das Konto lässt sich im Menü „Ablage“ unter „Openverse-Konto …“ ändern."
+                }
                 if aktuell == aufgabe { anwenden(antwort, auf: aufgabe) }
             } catch is BildLaeufer.Abbruch {
                 // Vorrang, abgebrochen oder angehalten: bleibt offen

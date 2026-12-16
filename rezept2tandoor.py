@@ -847,11 +847,15 @@ def main():
                         help="keine Bilder im Netz suchen (sonst geht der Name des Gerichts an Wikimedia Commons und Openverse)")
     parser.add_argument("--json", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--bildsuche", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--openverse-pruefen", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--ausfuehrlich", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--packen", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.packen:
         return pack_for_app(args.packen)
+    if args.openverse_pruefen:
+        print(json.dumps(bilder.openverse_check()))
+        return 0
     if args.bildsuche:
         bilder.run_batch(args.modell, args.ollama, True, sys.stdin, sys.stdout, args.ausfuehrlich)
         return 0

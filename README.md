@@ -69,9 +69,27 @@ Bei einem Bild aus dem Netz zeigt die App „Aus dem Netz“ mit Titel, Urheber,
 
 **Was dabei nach außen geht:** die Suchbegriffe, also der Name des Gerichts, vom lokalen Modell ins Englische übersetzt und verallgemeinert, dazu wie bei jedem Webzugriff die IP-Adresse des Macs und der User-Agent `Rezept2Tandoor/1.3 (+https://github.com/Baustellenbert/pdf2tandoor)`. Die gewählten Bilder lädt die App von den Servern der Quelle (bei Openverse etwa Flickr). **Nie** gehen Rezepttext, Zutaten, die Tandoor-Adresse, der Token oder dein Name hinaus. Heißt ein Rezept „Omas Geburtstagskuchen von Anna“, steht das aber im Suchbegriff: Der Name des Gerichts ist ein Teil davon.
 
-Die Suche fragt die Quellen nacheinander mit Pausen und beachtet deren Grenzen (Wikimedia: User-Agent mit Kontakt, höchstens ein Zugriff gleichzeitig; Openverse ohne Schlüssel: 100 Anfragen pro Minute und 1000 am Tag, bei einer Sperre ruht Openverse bis zum nächsten Start). Diese App nutzt die Openverse-API, wird von Openverse aber weder unterstützt noch zertifiziert.
+Die Suche fragt die Quellen nacheinander mit Pausen und beachtet deren Grenzen (Wikimedia: User-Agent mit Kontakt, höchstens ein Zugriff gleichzeitig; Openverse ohne Konto: 100 Anfragen pro Minute und 1000 am Tag, bei einer Sperre ruht Openverse bis zum nächsten Start). Diese App nutzt die Openverse-API, wird von Openverse aber weder unterstützt noch zertifiziert.
 
 **Ausschalten:** Menü „Ablage“ → „Bilder im Netz suchen“ (Haken weg), im Fenster „Bilder für Tandoor“, oder im Terminal mit `--ohne-netz`. Bei der ersten Suche fragt die App einmal nach. Ohne Internet gibt es einfach kein Bild aus dem Netz, das Lesen der Rezepte geht trotzdem.
+
+#### Openverse-Konto (freiwillig)
+
+Anonym darf die App Openverse nur begrenzt fragen (100 Anfragen pro Minute, 1000 am Tag, geteilt mit allen im selben Netz). Das reicht für einzelne Rezepte, beim Nachrüsten vieler Rezepte in Tandoor kann es knapp werden, dann ruht Openverse bis zum nächsten Start und Commons bleibt übrig. Ein kostenloses Konto bringt höhere Grenzen. Commons braucht kein Konto.
+
+1. App bei Openverse registrieren, im Terminal (Name und E-Mail-Adresse trägst du selbst ein, sie gehen an Openverse):
+
+   ```bash
+   curl -X POST https://api.openverse.org/v1/auth_tokens/register/ \
+     -H "Content-Type: application/json" \
+     -d '{"name": "MEIN-NAME-Rezept2Tandoor", "description": "Bilder für meine eigenen Rezepte", "email": "ich@example.org"}'
+   ```
+
+   Die Antwort enthält `client_id` und `client_secret`. Openverse schickt außerdem eine Mail, deren Link man bestätigen muss. Das Secret zeigt Openverse nur diesmal, also gleich notieren.
+2. In der App: Menü „Ablage“ → „Openverse-Konto …“ (oder im Fenster „Bilder für Tandoor“). Client-ID und Secret eintragen, „Anmelden“. Die App holt ein Token und merkt sich die Zugangsdaten erst, wenn das klappt. Sie liegen im Schlüsselbund.
+3. Im Terminal geht dasselbe mit den Umgebungsvariablen `OPENVERSE_CLIENT_ID` und `OPENVERSE_CLIENT_SECRET`.
+
+Client-ID, Secret und das Token gehen **nur an `api.openverse.org`**, nie an Commons, Tandoor oder sonst wohin. Lehnt Openverse die Anmeldung ab (falsche Daten, Mail nicht bestätigt, Konto gesperrt), sagt die App das einmal und sucht ohne Konto weiter. „Abmelden“ im selben Fenster löscht die Zugangsdaten aus dem Schlüsselbund.
 
 #### Bilder für Rezepte, die schon in Tandoor sind
 

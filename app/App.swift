@@ -37,6 +37,7 @@ struct Rezept2TandoorApp: App {
             CommandGroup(after: .newItem) {
                 Button("Kochbuch wählen …") { AppDelegate.ablage.kochbuchOffen = true }.keyboardShortcut("k")
                 Button("Bilder für Tandoor …") { AppDelegate.ablage.bilder.offen = true }.keyboardShortcut("b")
+                Button("Openverse-Konto …") { AppDelegate.ablage.bilder.kontoOffen = true }
                 Toggle("Bilder im Netz suchen", isOn: Binding(get: { AppDelegate.ablage.bilder.imNetz }, set: { AppDelegate.ablage.bilder.imNetz = $0 }))
             }
         }
@@ -102,6 +103,7 @@ struct Hauptfenster: View {
         .sheet(isPresented: $ablage.zugangOffen) { ZugangAnsicht() }
         .sheet(isPresented: $ablage.kochbuchOffen) { KochbuchAnsicht() }
         .sheet(isPresented: $bilder.offen) { NachruestAnsicht() }
+        .sheet(isPresented: $bilder.kontoOffen) { OpenverseAnsicht() }
         .bildHinweise(bilder)
         .alert(sendeTitel, isPresented: .init(get: { ablage.gesendet != nil }, set: { if !$0 { ablage.gesendet = nil } })) {
             Button("Tandoor öffnen") { if let url = Zugang.gemerkteAdresse { NSWorkspace.shared.open(url) } }
