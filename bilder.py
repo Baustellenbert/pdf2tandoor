@@ -28,7 +28,7 @@ from PIL import Image, ImageFilter, ImageOps
 pillow_heif.register_heif_opener()
 
 PROGRAMM = "Rezept2Tandoor"
-VERSION = "1.3"
+VERSION = "1.3.1"
 REPO = "https://github.com/Baustellenbert/pdf2tandoor"
 USER_AGENT = f"{PROGRAMM}/{VERSION} (+{REPO})"
 
@@ -72,6 +72,27 @@ def shrink(picture, limit=MAX_SEITE):
     return picture
 
 
+def paper_to_white(small):
+    """Gleicht die Farbe des Papiers auf helles Weiß ab, damit Lampenlicht, Schatten und dunkle Aufnahmen nicht stören.
+
+    Papier ist die häufigste Farbe unter den hellen, wenig gefärbten Punkten. Gibt es keine, bleibt das Bild, wie es ist.
+    """
+    raw = small.tobytes()
+    pixels = list(zip(raw[::3], raw[1::3], raw[2::3]))
+    light = sorted(max(p) for p in pixels)[int(len(pixels) * 0.97)]
+    counts = {}
+    for p in pixels:
+        if max(p) >= max(60, 0.6 * light) and min(p) >= 0.45 * max(p):
+            key = tuple(v // 12 for v in p)
+            counts.setdefault(key, []).append(p)
+    if not counts:
+        return small
+    common = max(counts.values(), key=len)
+    paper = [sorted(p[i] for p in common)[len(common) // 2] for i in range(3)]
+    return Image.merge("RGB", [channel.point(lambda v, k=235 / max(1, level): min(255, round(v * k)))
+                               for channel, level in zip(small.split(), paper)])
+
+
 def photo_regions(page):
     """Rechtecke (links, oben, rechts, unten) auf einer Seite, die wie ein Foto aussehen, das größte zuerst.
 
@@ -81,7 +102,7 @@ def photo_regions(page):
     """
     width = 480
     small = page.convert("RGB")
-    small = small.resize((width, max(1, round(width * page.height / page.width))), Image.BOX)
+    small = paper_to_white(small.resize((width, max(1, round(width * page.height / page.width))), Image.BOX))
     w, h = small.size
     hsv = small.convert("HSV")
     sat, val = hsv.getchannel(1), hsv.getchannel(2)
@@ -275,9 +296,52 @@ def judge_crop(crop, model, host):
     kein Logo, keine Grafik, keine Person, keine Rohzutaten. Zum Rezept gehört es schon, weil es auf dessen Seite steht."""
     seen = ask_vision(SEE_PROMPT, [crop], SEE_SCHEMA, model, host)
     score = seen["qualitaet"] if isinstance(seen["qualitaet"], int) else 1
-    # "art" ist beim Modell unzuverlässig (ein Salatfoto gilt mal als "Foto von Menschen"), darum fliegen nur
-    # Werbung und Grafik wegen "art" raus. Entscheidend ist, ob es ein Gericht erkannt hat.
-    return seen["art"] not in KINDS[1:3] and has_dish(seen["gericht"]) and score >= 2
+    # "art" ist beim Modell unzuverlässig: Ein Salatfoto gilt mal als "Foto von Menschen", ein gedrucktes Foto im
+    # Kochbuch als "Katalogseite". Darum fliegen nur Grafiken wegen "art" raus, bei "Werbung" muss das Bild gut sein.
+    # Entscheidend ist, ob es ein Gericht erkannt hat.
+    return seen["art"] != KINDS[2] and has_dish(seen["gericht"]) and score >= (3 if seen["art"] == KINDS[1] else 2)
+
+
+LOCATE_SCHEMA = {"type": "object", "required": ["foto", "box_2d"], "properties": {
+    "foto": {"type": "string", "enum": ["ja", "nein"]},
+    "box_2d": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4}}}
+
+LOCATE_PROMPT = """Das ist eine Seite mit einem Rezept. Ist darauf ein Foto von einem fertigen Gericht oder Getränk abgebildet?
+- foto: ja oder nein. Text, Linien, Zeichnungen und die Umgebung des Buches sind kein Foto.
+- box_2d: der Kasten um das Foto als [y_min, x_min, y_max, x_max], Werte von 0 bis 1000. Ohne Foto [0, 0, 0, 0]."""
+
+
+def locate_photo(page, model, host):
+    """Lässt das Modell zeigen, wo auf der Seite das Foto ist: (links, oben, rechts, unten) von 0 bis 1, sonst None."""
+    seen = ask_vision(LOCATE_PROMPT, [page], LOCATE_SCHEMA, model, host)
+    top, left, bottom, right = (min(1000, max(0, v)) / 1000 for v in seen["box_2d"])
+    if seen["foto"] != "ja" or right - left < 0.07 or bottom - top < 0.05:
+        return None
+    return left, top, right, bottom
+
+
+def photo_candidates(page, shown):
+    """Ausschnitte einer Seite in der Reihenfolge, in der sie geprüft werden, höchstens vier.
+
+    shown ist die Stelle, die das Modell zeigt. Sie stimmt nur ungefähr, die Flächensuche ist genauer, schneidet aber
+    helle Ränder wie ein leeres Glas ab. Darum zuerst beides zusammen, dann jedes für sich.
+    """
+    def size(box):
+        return max(0, box[2] - box[0]) * max(0, box[3] - box[1])
+
+    regions = photo_regions(page)
+    found = []
+    if shown:
+        joined = shown
+        for box in regions:
+            common = (max(box[0], shown[0]), max(box[1], shown[1]), min(box[2], shown[2]), min(box[3], shown[3]))
+            # nur Flächen, die zum größten Teil an der gezeigten Stelle liegen, nicht die ganze Seite oder der Tisch
+            if size(common) > 0.5 * size(box):
+                joined = (min(joined[0], box[0]), min(joined[1], box[1]), max(joined[2], box[2]), max(joined[3], box[3]))
+        rand = 0.025      # etwas Luft, sonst fehlt leicht der Rand von Glas oder Teller
+        found = [(max(0, joined[0] - rand), max(0, joined[1] - rand), min(1, joined[2] + rand), min(1, joined[3] + rand)), shown]
+    # Fast die ganze Seite ist kein Foto auf der Seite. Ist sie selbst das Foto, hat das Modell sie schon gezeigt.
+    return list(dict.fromkeys(found + [box for box in regions if size(box) < 0.8][:2]))
 
 
 def judge_web(picture, name, title, model, host):
@@ -328,7 +392,7 @@ def page_pictures(pdf, paths, pages):
 def original_photo(pdf, paths, pages, name, model, host):
     """Foto des Gerichts aus der Vorlage als JPEG, sonst None.
 
-    Erst eingebettete Bilder eines PDFs, dann ein Ausschnitt der Seite, der nach Foto aussieht.
+    Erst eingebettete Bilder eines PDFs, dann ein Ausschnitt der Seite: Das Modell zeigt, wo das Foto ist.
     Das Modell sieht jeden Kandidaten, damit weder ein Logo noch ein Finger noch ein anderes Gericht durchgeht.
     Gelingt das Modell nicht (Ollama weg), gibt es kein Bild statt eines ungeprüften.
     """
@@ -342,7 +406,7 @@ def original_photo(pdf, paths, pages, name, model, host):
             if judge_crop(shrink(picture, 1200), model, host):
                 return encode_jpeg(shrink(picture))
         for page in page_pictures(pdf, paths, pages):
-            for left, top, right, bottom in photo_regions(page)[:2]:
+            for left, top, right, bottom in photo_candidates(page, locate_photo(page, model, host)):
                 crop = page.crop((round(left * page.width), round(top * page.height),
                                   round(right * page.width), round(bottom * page.height)))
                 if judge_crop(shrink(crop, 1200), model, host):

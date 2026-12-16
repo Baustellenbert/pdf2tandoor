@@ -899,10 +899,13 @@ def write_output(results, folder):
 
 def original_photo(pdf, paths, pages, raw, single, args):
     """Foto des Gerichts aus der Vorlage (PDF-Seiten, Scan oder Foto der Seite), sonst None."""
+    # Bei nur einem Rezept kommen auch die übrigen Seiten dran: Ein Foto ohne Text nennt das Modell nicht als Rezeptseite.
     if pdf is not None:
-        own = [p for p in raw["seiten"] if p in pages] or (pages if single else [])
+        own = [p for p in raw["seiten"] if p in pages]
+        own += [p for p in pages if p not in own] if single else []
         return bilder.original_photo(pdf, [], own, raw["name"], args.modell, args.ollama) if own else None
-    own = [paths[p - 1] for p in raw["seiten"] if 1 <= p <= len(paths)] or (paths if single else [])
+    own = [paths[p - 1] for p in raw["seiten"] if 1 <= p <= len(paths)]
+    own += [p for p in paths if p not in own] if single else []
     return bilder.original_photo(None, own, [], raw["name"], args.modell, args.ollama) if own else None
 
 
