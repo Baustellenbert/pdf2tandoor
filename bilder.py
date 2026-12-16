@@ -427,11 +427,14 @@ def fetch_json(url):
 
 # --- Netz: Suche --------------------------------------------------------------
 
-TERMS_SCHEMA = {"type": "object", "required": ["begriffe"], "properties": {
+TERMS_SCHEMA = {"type": "object", "required": ["bestimmt", "begriffe"], "properties": {
+    "bestimmt": {"type": "string", "enum": ["ja", "nein"]},
     "begriffe": {"type": "array", "items": {"type": "string"}, "maxItems": MAX_BEGRIFFE}}}
 
 TERMS_PROMPT = """Für das Gericht „{name}“ wird in einer Bilddatenbank (Wikimedia Commons) nach Fotos gesucht.
-Nenne bis zu {count} Suchbegriffe, jeweils höchstens vier Wörter:
+Zuerst: Sagt der Name, was für ein Gericht es ist (zum Beispiel „Pulposalat“, „Omas Apfelkuchen“, „Rote Linsensuppe“)? bestimmt = „nein“,
+wenn er das nicht tut, etwa bei „Omas Sonntagsschmaus“, „Überraschung“, „Reste“ oder „Schnell und lecker“. Dann bleibt begriffe leer.
+Sonst nenne bis zu {count} Suchbegriffe, jeweils höchstens vier Wörter:
 1. der gebräuchlichste englische Name des Gerichts, z. B. „Pulposalat“ -> „octopus salad“, „Maronensuppe“ -> „chestnut soup“
 2. der Name in der Originalsprache des Gerichts, wenn er sich vom ersten unterscheidet, z. B. „Albondigas“
 3. ein etwas allgemeinerer englischer Begriff, unter dem es Fotos gibt, z. B. „meatballs in tomato sauce“
@@ -450,6 +453,8 @@ def search_terms(name, model, host):
     terms = []
     try:
         answer = ask_text(TERMS_PROMPT.format(name=name, count=MAX_BEGRIFFE), TERMS_SCHEMA, model, host)
+        if answer["bestimmt"] == "nein":
+            return []           # Ein Bild zu einem Namen ohne Gericht wäre geraten
         terms = [clean_name(t) for t in answer["begriffe"] if isinstance(t, str)]
     except ModellFehler:
         pass
@@ -533,6 +538,8 @@ def web_image(name, model, host, use_openverse=True, state=None, log=lambda text
     state = state if state is not None else {}
     terms = search_terms(name, model, host)
     log(f"Suchbegriffe: {', '.join(terms)}")
+    if not terms:
+        return None, "Der Name sagt nicht, welches Gericht es ist."
     best, checked, seen, errors = None, 0, set(), []
     for source in ("commons", "openverse"):
         if source == "openverse" and (not use_openverse or state.get("openverse_aus") or best):
