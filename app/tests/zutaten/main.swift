@@ -1,6 +1,6 @@
 // Prüft das Verschieben, Anlegen, Sortieren und Entfernen von Zutaten gegen dieselben Modelle wie die App.
 // Ausführen (aus dem Ordner app):
-//   xcrun swiftc -parse-as-library -swift-version 5 -o "$TMPDIR/zutaten-test" Modelle.swift tests/zutaten/main.swift
+//   xcrun swiftc -swift-version 5 -o "$TMPDIR/zutaten-test" Modelle.swift tests/zutaten/main.swift
 //   "$TMPDIR/zutaten-test"
 import Foundation
 

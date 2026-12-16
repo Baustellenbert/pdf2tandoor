@@ -1,5 +1,4 @@
 import SwiftUI
-import CoreTransferable
 import UniformTypeIdentifiers
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -421,7 +420,7 @@ struct Umbruch: Layout {
     }
 }
 
-/// Die Zutaten eines Schritts. Mit mehreren Schritten gibt es je Schritt einen Abschnitt, auf den man Zutaten ziehen kann.
+/// Die Zutaten eines Schritts. Stehen Zutaten in mehreren Schritten, gibt es je Schritt einen Abschnitt.
 struct ZutatenAbschnitt: View {
     @Binding var ergebnis: Ergebnis
     let schritt: Int
@@ -445,25 +444,11 @@ struct ZutatenAbschnitt: View {
             } header: {
                 Text(getrennt ? "Zutaten · \(ergebnis.recipe.schrittTitel(schritt))" : "Zutaten")
             }
-            .dropDestination(for: ZutatZiehen.self) { zuege, _ in
-                guard let zug = zuege.first, ergebnis.recipe.schrittVon(zutat: zug.id) != schritt else { return false }
-                ergebnis.recipe.zutatVerschieben(zug.id, nach: schritt)
-                return true
-            }
         }
     }
 
     private var schritte: [String] {
         (ergebnis.recipe.steps.indices).map { ergebnis.recipe.schrittTitel($0) }
-    }
-}
-
-/// Eine Zutat beim Ziehen von einem Schritt in einen anderen. Gezogen wird nur ihre Kennung.
-struct ZutatZiehen: Codable, Transferable {
-    let id: UUID
-
-    static var transferRepresentation: some TransferRepresentation {
-        CodableRepresentation(contentType: .data)
     }
 }
 
@@ -480,10 +465,6 @@ struct ZutatZeile: View {
 
     var body: some View {
         HStack {
-            Image(systemName: "line.3.horizontal")
-                .foregroundStyle(.tertiary)
-                .help("Ziehen, um die Zutat in einen anderen Schritt zu legen")
-                .draggable(ZutatZiehen(id: zutat.id))
             if zutat.is_header {
                 TextField("Überschrift", text: $zutat.note).font(.headline)
             } else {

@@ -2,20 +2,6 @@ import SwiftUI
 import ImageIO
 import UniformTypeIdentifiers
 
-/// Woher ein Bild aus dem Netz stammt. Die Felder kommen so aus der Engine (bilder.py).
-struct BildQuelle: Codable, Equatable {
-    var quelle: String
-    var titel: String
-    var urheber: String
-    var lizenz: String
-    var lizenz_url: String
-    var seite: String
-    var suchbegriff: String
-
-    var seiteURL: URL? { URL(string: seite).flatMap { $0.scheme == "https" ? $0 : nil } }
-    var lizenzURL: URL? { URL(string: lizenz_url).flatMap { $0.scheme == "https" ? $0 : nil } }
-}
-
 /// Bilder lesen, verkleinern und als JPEG ablegen. HEIC, PNG, WebP und die gedrehten Fotos vom iPhone gehen alle.
 enum Bild {
     static let laengsteSeite = 1600
@@ -106,7 +92,8 @@ struct BildFeld: View {
             VStack(alignment: .trailing, spacing: 8) {
                 ZStack(alignment: .topLeading) {
                     if let vorschau {
-                        Image(nsImage: vorschau).resizable().scaledToFill()
+                        // Als overlay, damit ein Hochformat-Bild die Zeile nicht auseinanderzieht
+                        Color.clear.overlay { Image(nsImage: vorschau).resizable().scaledToFill() }
                     } else {
                         Rectangle().fill(.quaternary).overlay {
                             VStack(spacing: 4) {

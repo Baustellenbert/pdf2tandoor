@@ -38,7 +38,7 @@ Am besten baut man sie auf dem Mac, auf dem sie laufen soll: Auf einem Mac mit �
 
 1. Stammen die Rezepte aus einem Kochbuch, oben links das Kochbuch wählen (siehe unten).
 2. PDFs oder Bilder ins Fenster ziehen. Bei mehreren Bildern fragt die App, ob sie zusammengehören.
-3. Rezepte durchsehen, vor allem die mit dem orangen Dreieck. Alle Felder lassen sich ändern, auch die Tags.
+3. Rezepte durchsehen, vor allem die mit dem orangen Dreieck. Alle Felder lassen sich ändern, auch die Tags. Über das Menü an jeder Zutat (…) kommt sie in einen anderen Schritt oder an eine andere Stelle.
 4. „An Tandoor senden“ importiert alle Rezepte direkt.
 
 Pro Rezept dauert es etwa 1 bis 2 Minuten. Die Bildersuche läuft danach im Hintergrund weiter.
@@ -131,7 +131,7 @@ Das ZIP-Format von Tandoor kennt keine Kochbücher. Die Rezepte bekommen darin s
 ## Grenzen
 
 - Verglichen wird mit dem erkannten Text. Verliest sich schon die Texterkennung, fällt das nicht immer auf. Bei Fotos deshalb kurz gegen das Original schauen.
-- Die Engine legt alle Zutaten am ersten Schritt an. In der App lassen sich Zutaten über das Menü an der Zeile in einen anderen Schritt verschieben, dort kommen sie ans Ende. In jedem Schritt können neue Zutaten angelegt werden. Wird der Tag „vegetarisch möglich“ entfernt, wandern Zutaten aus dem Vorschlag-Schritt in den davorliegenden Schritt. Bei „2-3 EL“ steht die kleinere Zahl als Menge, die Spanne in der Notiz.
+- Nach dem Lesen hängen alle Zutaten am ersten Schritt. Bei „2-3 EL“ steht die kleinere Zahl als Menge, die Spanne in der Notiz.
 - „glutenfrei“ und „laktosefrei“ beruhen nur auf den Zutatennamen. Bei einer Allergie immer selbst prüfen, auch wegen Spuren in gekauften Produkten.
 - Die Küche schätzt das Sprachmodell, sie liegt manchmal daneben.
 - Die Tags entstehen beim Lesen. Wer danach in der App Zutaten ändert, sollte sie selbst anpassen.

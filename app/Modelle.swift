@@ -170,6 +170,20 @@ struct TagGruppe: Codable, Equatable, Identifiable {
     var id: String { name }
 }
 
+/// Woher ein Bild aus dem Netz stammt. Die Felder kommen so aus der Engine (bilder.py).
+struct BildQuelle: Codable, Equatable {
+    var quelle: String
+    var titel: String
+    var urheber: String
+    var lizenz: String
+    var lizenz_url: String
+    var seite: String
+    var suchbegriff: String
+
+    var seiteURL: URL? { URL(string: seite).flatMap { $0.scheme == "https" ? $0 : nil } }
+    var lizenzURL: URL? { URL(string: lizenz_url).flatMap { $0.scheme == "https" ? $0 : nil } }
+}
+
 struct Ergebnis: Codable, Equatable, Identifiable {
     var id = UUID()
     var recipe: Rezept

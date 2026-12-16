@@ -169,7 +169,7 @@ struct NachruestZeile: View {
 
     @ViewBuilder private var vorschau: some View {
         if eintrag.stand == .vorschlag, let bild = liste.vorschauBild(eintrag.id) {
-            Image(nsImage: bild).resizable().scaledToFill().overlay(alignment: .topLeading) {
+            Color.clear.overlay { Image(nsImage: bild).resizable().scaledToFill() }.overlay(alignment: .topLeading) {
                 Image(systemName: "globe").font(.caption2).padding(4).background(.regularMaterial, in: Circle()).padding(4)
             }
         } else {
