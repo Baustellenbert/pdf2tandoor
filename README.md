@@ -29,10 +29,26 @@ Die fertige `Rezept2Tandoor.app` liegt danach neben dieser Anleitung und gehört
 ## Benutzung
 
 1. PDFs oder Bilder ins Fenster ziehen. Bei mehreren Bildern fragt die App, ob sie zusammengehören.
-2. Rezepte durchsehen, vor allem die mit dem orangen Dreieck. Alle Felder lassen sich ändern.
+2. Rezepte durchsehen, vor allem die mit dem orangen Dreieck. Alle Felder lassen sich ändern, auch die Tags.
 3. „An Tandoor senden“ importiert alle Rezepte direkt.
 
 Pro Rezept dauert es etwa 1 bis 2 Minuten.
+
+### Tags
+
+Jedes Rezept bekommt automatisch Schlagwörter aus einer festen Liste. In der App lassen sie sich entfernen, aus der Liste ergänzen oder frei eintippen.
+
+| Bereich | Tags |
+|---|---|
+| Ernährung | vegan, vegetarisch, vegetarisch möglich, mit Fleisch, mit Fisch, glutenfrei, laktosefrei, mit Alkohol |
+| Gericht | Vorspeise, Suppe, Salat, Hauptgericht, Beilage, Dessert, Kuchen & Gebäck, Brot, Frühstück, Snack, Dressing, Soße & Dip, Getränk |
+| Küche | Deutsch, Österreichisch, Italienisch, Französisch, Spanisch, Griechisch, Osteuropäisch, Orientalisch, Indisch, Asiatisch, Mexikanisch, Amerikanisch |
+| Saison | Frühling, Sommer, Herbst, Winter (nur bei typischen Zutaten wie Spargel oder Kürbis) |
+| Alltag | schnell (laut Rezept höchstens 30 Minuten), für viele (ab 8 Personen) |
+
+- **Ernährung** entscheidet nicht das Sprachmodell, sondern ein Abgleich mit einer Zutatenliste in `tags.py`. „vegan“, „vegetarisch“, „glutenfrei“ und „laktosefrei“ gibt es nur, wenn jede Zutat bekannt und unbedenklich ist. Im Zweifel fehlt der Tag, und die App nennt den Grund.
+- Parmesan, Pecorino und ähnliche Käse gelten wegen des tierischen Labs nicht als vegetarisch.
+- **vegetarisch möglich** heißt: Das Fleisch lässt sich gut ersetzen. Am Ende des Rezepts steht dann ein eigener Schritt mit dem Vorschlag, zum Beispiel Räuchertofu statt Speck. Das Originalrezept bleibt unverändert. Braten, Steaks und Ähnliches bekommen den Tag nicht. Fisch nur, wenn er bloß würzt, etwa Sardellen oder Fischsauce.
 
 ### Mit Tandoor verbinden
 
@@ -41,7 +57,7 @@ Beim ersten Senden fragt die App nach Adresse und API-Token. Später geht das ü
 Den Token gibt es in Tandoor unter **Einstellungen → API → Neu**. Der Scope bleibt auf `read write`. Tandoor zeigt den Token nur direkt nach dem Anlegen.
 
 - Der Token liegt im Schlüsselbund von macOS und geht nur an die eingetragene Adresse.
-- Rezepte, deren Namen es in Tandoor schon gibt, überspringt Tandoor. Die App nennt sie danach.
+- Rezepte, deren Namen es in Tandoor schon gibt, überspringt Tandoor. Die App nennt sie danach. Neue Tags kommen so also nicht an vorhandene Rezepte.
 - Tandoor hängt jedem importierten Rezept ein Schlagwort wie „Import 1“ an.
 - Steht vor Tandoor eine eigene Anmeldeseite (z. B. Authelia), klappt das Senden nur, wenn `/api/` davon ausgenommen ist.
 
@@ -53,6 +69,9 @@ Das Symbol neben „An Tandoor senden“ sichert alle Rezepte als ZIP. In Tandoo
 
 - Verglichen wird mit dem erkannten Text. Verliest sich schon die Texterkennung, fällt das nicht immer auf. Bei Fotos deshalb kurz gegen das Original schauen.
 - Alle Zutaten hängen am ersten Schritt. Bei „2-3 EL“ steht die kleinere Zahl als Menge, die Spanne in der Notiz.
+- „glutenfrei“ und „laktosefrei“ beruhen nur auf den Zutatennamen. Bei einer Allergie immer selbst prüfen, auch wegen Spuren in gekauften Produkten.
+- Die Küche schätzt das Sprachmodell, sie liegt manchmal daneben.
+- Die Tags entstehen beim Lesen. Wer danach in der App Zutaten ändert, sollte sie selbst anpassen.
 - Handschrift ist nicht getestet.
 - Das Senden ist mit Tandoor 2.7.9 getestet. Tandoor 1.5 hat dieselbe Schnittstelle, ist aber nicht getestet.
 

@@ -29,6 +29,8 @@ import Vision
 from Foundation import NSData
 from PIL import Image, ImageOps
 
+import tags
+
 pillow_heif.register_heif_opener()   # Fotos vom iPhone
 
 MIN_TEXT_CHARS = 80       # weniger Text auf einer Seite: Texterkennung auf das Seitenbild anwenden
@@ -49,8 +51,12 @@ def obj(**props):
     return {"type": "object", "properties": props, "required": list(props)}
 
 
-def arr(items):
-    return {"type": "array", "items": items}
+def arr(items, **limits):
+    return {"type": "array", "items": items, **limits}
+
+
+def choice(values):
+    return {"type": "string", "enum": values}
 
 
 SCHEMA = obj(rezepte=arr(obj(
@@ -61,7 +67,6 @@ SCHEMA = obj(rezepte=arr(obj(
     portionen_einheit=STR,
     arbeitszeit_min=INT,
     wartezeit_min=INT,
-    schlagworte=arr(STR),
     zutaten=arr(obj(zeile=STR, gruppe=STR, menge=STR, einheit=STR, name=STR, notiz=STR)),
     schritte=arr(obj(titel=STR, anweisung=STR)),
 )))
@@ -91,10 +96,30 @@ Regeln:
   - notiz: Zusätze wie "fein gehackt", "zimmerwarm", "nach Geschmack", sonst "".
 - schritte: die vollständige Zubereitung im Originalwortlaut, ein Eintrag pro Absatz oder nummeriertem Schritt, ohne Nummer.
   titel: nur wenn der Schritt eine eigene Überschrift hat, sonst "". Die allgemeine Überschrift "Zubereitung" zählt nicht.
-- schlagworte: höchstens 5 kurze Begriffe, die zum Rezept passen (Gang, Küche, Hauptzutat).
-  Nenne keine Zutaten, die im Rezept nicht vorkommen.
 - beschreibung: Einleitungstext des Rezepts, sonst "".
 """
+
+# Eigener kurzer Aufruf: Beim Abschreiben oben soll das Modell nichts dazutun, hier schon.
+# Die erlaubten Werte müssen im Text stehen, das Antwortschema allein sieht das Modell nicht.
+TAG_PROMPT = f"""Ordne dieses Rezept ein. Nutze dafür dein Kochwissen.
+
+- gericht: Als was kommt es auf den Tisch? Dessert ist nur Süßes. Wähle aus: {", ".join(tags.GERICHTE)}.
+- kueche: Aus welcher Landesküche stammt das Gericht? Wähle aus: {", ".join(tags.KUECHEN)}.
+  Orientalisch heißt türkisch, arabisch oder persisch. Osteuropäisch heißt ungarisch, polnisch oder russisch.
+  Currys sind Indisch oder Asiatisch.
+  "keine", wenn es überall so gekocht wird oder du unsicher bist.
+"""
+SWAP_PROMPT = f"""- fleisch: Jemand möchte das Gericht ohne Fleisch kochen. Beantworte für jede genannte Fleischzutat:
+  - rolle: Welche Aufgabe hat sie im Gericht?
+    "Hauptsache am Stück": Braten, Steak, Schnitzel, Keule, Rouladen, Rippchen oder ganzer Vogel. Ohne das Fleisch gibt es das Gericht nicht.
+    "Hackfleisch": krümelig gebraten, als Bällchen oder Füllung.
+    "Stücke in Soße oder Pfanne": klein geschnitten mit viel Gemüse oder Soße.
+    "Würze oder Einlage": kleine Menge für den Geschmack, z. B. Speck, Schinken, Wurst.
+  - ersatz: der beste fleischlose Ersatz, passend zu Geschmack und Zubereitung. Rauchiges wie Speck ersetzt Räuchertofu,
+    Hackfleisch ersetzen Sojahack oder Linsen. Wähle aus: {", ".join(tags.ERSATZ)}.
+"""
+WHOLE_PIECE = "Hauptsache am Stück"
+ROLES = [WHOLE_PIECE, "Hackfleisch", "Stücke in Soße oder Pfanne", "Würze oder Einlage"]
 
 
 class RezeptFehler(Exception):
@@ -232,9 +257,9 @@ def recognize(picture):
     boxes = []
     for found in request.results():
         text = str(found.topCandidates_(1)[0].string()).strip("•■▪· ")
-        # häufigster Lesefehler: "Olivenol", "Ol"
-        text = re.sub(r"\bOl\b", "Öl", text)
-        text = re.sub(r"(?i)(oliven|raps|sonnenblumen|sesam|erdnuss|kokos|pflanzen|speise|nuss|kern|brat)ol\b", r"\1öl", text)
+        # häufigster Lesefehler: "Olivenol", "Ol", "ÖI" mit großem i
+        text = re.sub(r"\b(Ol|[OÖ]I)\b", "Öl", text)
+        text = re.sub(r"((?i:oliven|raps|sonnenblumen|sesam|erdnuss|kokos|pflanzen|speise|nuss|kern|brat))([oO]l|öI)\b", r"\1öl", text)
         area = found.boundingBox()
         if text:
             boxes.append((area.origin.x, area.origin.y, area.origin.x + area.size.width,
@@ -338,18 +363,17 @@ def find_photo(pdf, pages):
 
 # --- Modell ------------------------------------------------------------------
 
-def ask_model(text, model, host):
-    needed = (len(PROMPT) + len(text)) // 3 + MAX_ANSWER
+def ask_model(prompt, schema, model, host):
+    needed = len(prompt) // 3 + MAX_ANSWER
     if needed > MAX_CONTEXT:
         raise RezeptFehler("Das ist zu viel für einen Durchgang. Bitte aufteilen, "
                            "bei PDFs z. B. mit --seiten 1-8")
-    message = {"role": "user", "content": f"{PROMPT}\nInhalt des Dokuments:\n\n{text}"}
     request = urllib.request.Request(
         f"{host.rstrip('/')}/api/chat",
         data=json.dumps({
             "model": model,
-            "messages": [message],
-            "format": SCHEMA,
+            "messages": [{"role": "user", "content": prompt}],
+            "format": schema,
             "stream": False,
             "think": False,
             "options": {"temperature": 0, "num_ctx": max(16384, needed), "num_predict": MAX_ANSWER},
@@ -366,9 +390,27 @@ def ask_model(text, model, host):
     if answer.get("done_reason") == "length":
         raise RezeptFehler("Die Antwort des Modells wurde abgeschnitten. Bitte aufteilen, bei PDFs mit --seiten.")
     try:
-        return json.loads(answer["message"]["content"])["rezepte"]
+        content = json.loads(answer["message"]["content"])
+        return {key: content[key] for key in schema["required"]}
     except (KeyError, TypeError, json.JSONDecodeError):
         raise RezeptFehler("Das Modell hat keine verwertbare Antwort geliefert.")
+
+
+def read_recipes(text, model, host):
+    return ask_model(f"{PROMPT}\nInhalt des Dokuments:\n\n{text}", SCHEMA, model, host)["rezepte"]
+
+
+def classify(raw, meat, model, host):
+    """Lässt das Modell Gericht, Küche und, falls es Fleisch gibt, den Ersatz dafür bestimmen."""
+    props = {"gericht": choice(tags.GERICHTE), "kueche": choice(tags.KUECHEN + ["keine"])}
+    prompt = TAG_PROMPT
+    if meat:
+        props["fleisch"] = arr(obj(zutat=choice(meat), rolle=choice(ROLES), ersatz=choice(tags.ERSATZ)),
+                               minItems=len(meat), maxItems=len(meat))
+        prompt += SWAP_PROMPT + f"  Die Fleischzutaten: {', '.join(meat)}\n"
+    lines = "\n".join(f"- {' '.join(i['zeile'].split())}" for i in raw["zutaten"])
+    steps = "\n".join(s["anweisung"].strip() for s in raw["schritte"])
+    return ask_model(f"{prompt}\nDas Rezept:\n\n{raw['name']}\n\n{lines}\n\n{steps}", obj(**props), model, host)
 
 
 # --- Umwandlung ins Tandoor-Format -------------------------------------------
@@ -507,12 +549,11 @@ def to_tandoor(raw):
         step["order"] = order
     steps[0]["ingredients"] = ingredients   # Tandoor hängt Zutaten immer an einen Schritt
 
-    keywords = dict.fromkeys(clip(k, 64) for k in raw["schlagworte"] if k.strip())
     return {
         "name": clip(string.capwords(raw["name"]) if raw["name"].isupper() else raw["name"], 128)
                 or "Unbenanntes Rezept",
         "description": clip(raw["beschreibung"], 512),
-        "keywords": [{"name": k, "description": ""} for k in keywords],
+        "keywords": [],
         "steps": steps,
         "working_time": max(0, raw["arbeitszeit_min"]),
         "waiting_time": max(0, raw["wartezeit_min"]),
@@ -522,6 +563,45 @@ def to_tandoor(raw):
         "servings_text": clip(raw["portionen_einheit"], 32),
         "source_url": None,
     }
+
+
+def is_printed_time(raw, source):
+    """Steht die Zeit außerhalb der Anleitung? Das Modell zählt sonst auch Minuten aus den Schritten zusammen."""
+    steps = normalize(" ".join(step["anweisung"] for step in raw["schritte"]))
+    header = " ".join(line for line in source.splitlines() if normalize(line) not in steps)
+    return all(re.search(rf"\b{minutes}\s*min", header.lower())
+               for minutes in (raw["arbeitszeit_min"], raw["wartezeit_min"]) if minutes > 0)
+
+
+def add_tags(recipe, raw, source, single, complete, args):
+    """Trägt die Schlagwörter ein. Gibt eine Erklärung zu fehlenden Ernährungs-Tags und Hinweise zurück."""
+    instructions = "\n".join(step["anweisung"] for step in raw["schritte"])
+    own_text = "\n".join([raw["name"], raw["beschreibung"], *(i["zeile"] for i in raw["zutaten"]), instructions])
+    # Bei mehreren Rezepten im Dokument beschreibt der übrige Text auch die anderen
+    facts = tags.Befund([(i["name"], i["notiz"]) for i in raw["zutaten"]], f"{own_text}\n{source if single else ''}",
+                        complete, raw["name"])
+    timed = is_printed_time(raw, source)
+    swaps, open_items = tags.feste_vorschlaege(facts.hindernisse() or [])
+    possible = bool(swaps or open_items) and all(z.art == "fleisch" for z in open_items)
+    meat = list(dict.fromkeys(z.name for z in open_items)) if possible else []
+    hints = []
+    try:
+        answer = classify(raw, meat, args.modell, args.ollama)
+    except RezeptFehler:        # deswegen soll das gelesene Rezept nicht verloren gehen
+        answer, possible = {"gericht": "", "kueche": ""}, possible and not meat
+        hints.append("Gericht und Küche ließen sich nicht bestimmen, Tags bitte ergänzen")
+    found = {m["zutat"]: tags.verfeinern(m["zutat"], m["ersatz"]) for m in answer.get("fleisch", []) if m["rolle"] != WHOLE_PIECE}
+    names = tags.vergeben(facts, gericht=answer["gericht"], kueche=answer["kueche"], arbeitszeit=recipe["working_time"] if timed else 0,
+                          wartezeit=recipe["waiting_time"] if timed else 0, portionen=raw["portionen"], einheit=raw["portionen_einheit"],
+                          anleitung=instructions)
+    if possible and all(name in found for name in meat):
+        names.append(tags.VORSCHLAG)
+        swaps = [(z, found[z.name]) for z in open_items] + swaps
+        recipe["steps"].append({"name": f"Vorschlag: {tags.VORSCHLAG}", "instruction": tags.vorschlag_text(swaps),
+                                "ingredients": [], "time": 0, "order": len(recipe["steps"]), "show_as_header": True,
+                                "show_ingredients_table": False})
+    recipe["keywords"] = [{"name": name, "description": ""} for name in names]
+    return tags.hinweis(facts), hints
 
 
 def normalize(text):
@@ -602,6 +682,9 @@ def print_recipe(result):
     print(f"  {recipe['servings']} {recipe['servings_text']} | Arbeitszeit {recipe['working_time']} min | "
           f"Wartezeit {recipe['waiting_time']} min | {len(recipe['steps'])} Schritte | "
           f"{'mit Bild' if result['photo'] else 'ohne Bild'}")
+    print(f"  Tags: {', '.join(k['name'] for k in recipe['keywords'])}")
+    if result["tag_info"]:
+        print(f"  {result['tag_info']}")
     for ingredient in recipe["steps"][0]["ingredients"]:
         print(format_ingredient(ingredient))
     for hint in result["hints"]:
@@ -639,7 +722,8 @@ def write_output(results, folder):
 def process(paths, args):
     """Wertet ein PDF oder ein bzw. mehrere zusammengehörige Bilder aus.
 
-    Gibt pro Rezept {"recipe": Tandoor-Daten, "photo": JPEG oder None, "hints": Hinweise} zurück.
+    Gibt pro Rezept {"recipe": Tandoor-Daten, "photo": JPEG oder None, "hints": Hinweise,
+    "tag_info": warum Ernährungs-Tags fehlen} zurück.
     """
     pdf, pages = None, []
     if paths[0].suffix.lower() in IMAGE_TYPES:
@@ -655,19 +739,24 @@ def process(paths, args):
     if len(plain) < MIN_TEXT_CHARS:
         raise RezeptFehler("Kein lesbarer Text gefunden")
     marked = "\n\n".join(f"=== Seite {n} ===\n{text}" for n, text in zip(pages or range(1, len(texts) + 1), texts))
-    raws = ask_model(marked, args.modell, args.ollama)
+    raws = read_recipes(marked, args.modell, args.ollama)
     raws = [raw for raw in raws if raw["zutaten"] or any(s["anweisung"].strip() for s in raw["schritte"])]
     if not raws:
         raise RezeptFehler("Kein Rezept gefunden")
     results = []
+    added_lines = []
     for raw in raws:
         clean(raw)
-        added = add_missed(raw, plain) if len(raws) == 1 else []
+        added_lines.append(add_missed(raw, plain) if len(raws) == 1 else [])
+    missed = find_missed(raws, plain)
+    for raw, added in zip(raws, added_lines):
         hints = find_doubts(raw, plain)
         hints += [f"vom Modell übersehen und nachgetragen: „{line}“" for line in added]
         photo = pdf and find_photo(pdf, [p for p in raw["seiten"] if p in pages] or (pages if len(raws) == 1 else []))
-        results.append({"recipe": to_tandoor(raw), "photo": photo, "hints": hints})
-    results[-1]["hints"] += [f"möglicherweise übersehene Zutat: „{line}“" for line in find_missed(raws, plain)]
+        recipe = to_tandoor(raw)
+        tag_info, tag_hints = add_tags(recipe, raw, plain, len(raws) == 1, not missed, args)
+        results.append({"recipe": recipe, "photo": photo, "hints": hints + tag_hints, "tag_info": tag_info})
+    results[-1]["hints"] += [f"möglicherweise übersehene Zutat: „{line}“" for line in missed]
     return results
 
 
@@ -675,7 +764,8 @@ def run_for_app(jobs, args):
     """Schnittstelle für die Mac-App: eine JSON-Zeile mit allen Rezepten oder einem Fehler."""
     try:
         results = [result for paths in jobs for result in process(paths, args)]
-        answer = {"results": [{**r, "photo": r["photo"] and base64.b64encode(r["photo"]).decode()} for r in results]}
+        answer = {"results": [{**r, "photo": r["photo"] and base64.b64encode(r["photo"]).decode()} for r in results],
+                  "vocabulary": tags.VOKABULAR}
     except RezeptFehler as e:
         answer = {"error": str(e)}
     except Exception as e:      # die App soll auch unerwartete Fehler anzeigen
@@ -697,6 +787,11 @@ def pack_for_app(target):
         recipe["servings_text"] = clip(recipe["servings_text"], 32)
         for key in ("working_time", "waiting_time"):
             recipe[key] = max(0, recipe[key])
+        names = dict.fromkeys(clip(k["name"], 64) for k in recipe["keywords"])
+        recipe["keywords"] = [{"name": name, "description": ""} for name in names if name]
+        # In der App geleerte Schritte weglassen, der erste trägt die Zutaten
+        recipe["steps"] = [step for step in recipe["steps"] if step["instruction"].strip() or step["ingredients"]] \
+            or recipe["steps"][:1]
         for ingredient in (i for step in recipe["steps"] for i in step["ingredients"]):
             ingredient["note"] = clip(ingredient["note"], 256)
             for key in ("food", "unit"):

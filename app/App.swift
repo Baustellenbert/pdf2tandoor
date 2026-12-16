@@ -257,6 +257,7 @@ struct RezeptFelder: View {
                     TextField("Wartezeit", value: $ergebnis.recipe.waiting_time, format: .number).frame(width: 60)
                 }.labelsHidden()
             }
+            TagFeld(rezept: $ergebnis.recipe, info: ergebnis.tag_info)
         } header: {
             HStack {
                 Text(ergebnis.recipe.name).font(.title2.bold())
@@ -295,6 +296,92 @@ struct RezeptFelder: View {
                     TextField("Schritt", text: $schritt.instruction, axis: .vertical).labelsHidden()
                 }
             }
+        }
+    }
+}
+
+struct TagFeld: View {
+    @EnvironmentObject var ablage: Ablage
+    @Binding var rezept: Rezept
+    let info: String
+    @State private var eigener = ""
+
+    var body: some View {
+        LabeledContent("Tags") {
+            VStack(alignment: .trailing, spacing: 8) {
+                Umbruch {
+                    ForEach(rezept.keywords, id: \.name) { tag in
+                        HStack(spacing: 4) {
+                            Text(tag.name)
+                            Button("\(tag.name) entfernen", systemImage: "xmark") { rezept.tagEntfernen(tag.name) }
+                                .labelStyle(.iconOnly).buttonStyle(.borderless).imageScale(.small)
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(.quaternary, in: Capsule())
+                    }
+                }
+                HStack {
+                    if !ablage.tagAuswahl.isEmpty {
+                        Menu("Tag hinzufügen") {
+                            ForEach(ablage.tagAuswahl) { gruppe in
+                                Menu(gruppe.name) {
+                                    ForEach(gruppe.tags.filter { tag in !rezept.keywords.contains { $0.name == tag } }, id: \.self) { tag in
+                                        Button(tag) { rezept.tagHinzufuegen(tag) }
+                                    }
+                                }
+                            }
+                        }.fixedSize()
+                    }
+                    TextField("Eigener Tag", text: $eigener, prompt: Text("Eigener Tag"))
+                        .labelsHidden().frame(width: 130)
+                        .onSubmit {
+                            rezept.tagHinzufuegen(eigener)
+                            eigener = ""
+                        }
+                }
+                if !info.isEmpty {
+                    Text(info).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+                }
+            }
+        }
+    }
+}
+
+/// Ordnet die Tags nebeneinander an und bricht in die nächste Zeile um, rechtsbündig wie die übrigen Felder.
+struct Umbruch: Layout {
+    var abstand: CGFloat = 6
+
+    private func zeilen(_ subviews: Subviews, breite: CGFloat) -> [(inhalt: [(LayoutSubview, CGSize)], breite: CGFloat, hoehe: CGFloat)] {
+        var ergebnis: [(inhalt: [(LayoutSubview, CGSize)], breite: CGFloat, hoehe: CGFloat)] = []
+        for ansicht in subviews {
+            let groesse = ansicht.sizeThatFits(.unspecified)
+            if let letzte = ergebnis.last, letzte.breite + abstand + groesse.width <= breite {
+                let i = ergebnis.count - 1
+                ergebnis[i].inhalt.append((ansicht, groesse))
+                ergebnis[i].breite += abstand + groesse.width
+                ergebnis[i].hoehe = max(letzte.hoehe, groesse.height)
+            } else {
+                ergebnis.append(([(ansicht, groesse)], groesse.width, groesse.height))
+            }
+        }
+        return ergebnis
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let alle = zeilen(subviews, breite: proposal.width ?? .infinity)
+        return CGSize(width: alle.map(\.breite).max() ?? 0,
+                      height: alle.map(\.hoehe).reduce(0, +) + abstand * CGFloat(max(0, alle.count - 1)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for zeile in zeilen(subviews, breite: bounds.width) {
+            var x = bounds.maxX - zeile.breite
+            for (ansicht, groesse) in zeile.inhalt {
+                ansicht.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(groesse))
+                x += groesse.width + abstand
+            }
+            y += zeile.hoehe + abstand
         }
     }
 }

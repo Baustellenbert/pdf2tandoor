@@ -76,6 +76,27 @@ struct Rezept: Codable, Equatable {
     var `internal`: Bool
     var servings: Int
     var servings_text: String
+
+    /// So heißt in tags.py der Tag, zu dem die Engine einen Schritt mit Ersatz für das Fleisch anhängt.
+    static let vorschlag = "vegetarisch möglich"
+
+    mutating func tagHinzufuegen(_ text: String) {
+        let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !keywords.contains(where: { $0.name.lowercased() == name.lowercased() }) else { return }
+        keywords.append(Benannt(name: name))
+    }
+
+    mutating func tagEntfernen(_ name: String) {
+        keywords.removeAll { $0.name == name }
+        // Ohne den Tag ergibt auch der Schritt mit dem Vorschlag keinen Sinn
+        if name == Self.vorschlag { steps.removeAll { $0.name.hasPrefix("Vorschlag: ") && $0.ingredients.isEmpty } }
+    }
+}
+
+struct TagGruppe: Codable, Equatable, Identifiable {
+    var name: String
+    var tags: [String]
+    var id: String { name }
 }
 
 struct Ergebnis: Codable, Equatable, Identifiable {
@@ -83,8 +104,9 @@ struct Ergebnis: Codable, Equatable, Identifiable {
     var recipe: Rezept
     var photo: String?
     var hints: [String]
+    var tag_info: String
 
-    enum CodingKeys: CodingKey { case recipe, photo, hints }
+    enum CodingKeys: CodingKey { case recipe, photo, hints, tag_info }
 
     /// Für den Export: leere Zutaten entfernen, Reihenfolge neu nummerieren.
     var bereinigt: Ergebnis {
@@ -101,5 +123,6 @@ struct Ergebnis: Codable, Equatable, Identifiable {
 
 struct Antwort: Codable {
     var results: [Ergebnis]?
+    var vocabulary: [TagGruppe]?
     var error: String?
 }

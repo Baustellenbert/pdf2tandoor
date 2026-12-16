@@ -36,6 +36,7 @@ final class Ablage: ObservableObject {
     @Published var auftraege: [Auftrag] = []
     @Published var auswahl: UUID?
     @Published var ollama = OllamaStand.unbekannt
+    @Published var tagAuswahl: [TagGruppe] = []
     @Published var meldung: String?
     @Published var gesichert: URL?
     @Published var zugangOffen = false
@@ -132,6 +133,7 @@ final class Ablage: ObservableObject {
                 let antwort = try JSONDecoder().decode(Antwort.self, from: daten)
                 if let fehler = antwort.error { throw WerkzeugFehler(errorDescription: fehler) }
                 ergebnisse = antwort.results ?? []
+                tagAuswahl = antwort.vocabulary ?? tagAuswahl
                 stand = .fertig
             } catch is DecodingError {
                 stand = .fehler("Die Auswertung wurde unerwartet beendet.")
