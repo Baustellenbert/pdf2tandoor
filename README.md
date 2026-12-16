@@ -17,6 +17,8 @@ ollama pull gemma4:e4b
 
 ## Installation
 
+**Schritt für Schritt von einem frischen Mac bis zur laufenden App: [app/README.md](app/README.md).**
+
 Es gibt keinen fertigen Download, die App wird aus dem Quellcode gebaut. Das braucht die Xcode Command Line Tools und Python ab 3.10:
 
 ```bash
