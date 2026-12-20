@@ -110,7 +110,8 @@ Den Token gibt es in Tandoor unter **Einstellungen → API → Neu**. Der Scope 
 
 - Der Token liegt im Schlüsselbund von macOS und geht nur an die eingetragene Adresse.
 - Rezepte, deren Namen es in Tandoor schon gibt, überspringt Tandoor. Die App nennt sie danach. Neue Tags kommen so also nicht an vorhandene Rezepte. Fehlende Bilder lassen sich dort nachholen (siehe Bilder).
-- Tandoor hängt jedem importierten Rezept ein Schlagwort wie „Import 1“ an.
+- Die App sendet die Rezepte in Paketen zu je 3, damit der Webserver vor Tandoor die Anfrage nicht als zu groß ablehnt. Lehnt er trotzdem ab, teilt die App weiter bis auf einzelne Rezepte.
+- Tandoor hängt jedem importierten Rezept ein Schlagwort wie „Import 1“ an, je Paket ein eigenes.
 - Steht vor Tandoor eine eigene Anmeldeseite (z. B. Authelia), klappt das Senden nur, wenn `/api/` davon ausgenommen ist.
 
 ### Kochbuch wählen

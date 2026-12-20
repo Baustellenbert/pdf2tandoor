@@ -76,9 +76,20 @@ struct Zugang: Equatable {
     }
 }
 
+private extension String {
+    var nilWennLeer: String? { isEmpty ? nil : self }
+}
+
 struct TandoorFehler: LocalizedError {
     let errorDescription: String?
     init(_ text: String) { errorDescription = text }
+}
+
+/// Der Webserver vor Tandoor hat die Anfrage als zu groß abgelehnt (413). Die App teilt den Import dann weiter auf.
+struct ZuGross: LocalizedError {
+    var errorDescription: String? {
+        "Der Webserver vor Tandoor lehnt schon ein einzelnes Rezept als zu groß ab. Erhöhe dort die erlaubte Größe (bei nginx: client_max_body_size) oder nimm dem Rezept das Foto."
+    }
 }
 
 struct Importergebnis: Equatable {
@@ -101,6 +112,12 @@ struct Einsortiert: Equatable {
     var offen: [String] = []
     var fehler: String?
     var geklappt: Bool { offen.isEmpty && fehler == nil }
+
+    /// Fasst das Einsortieren mehrerer Pakete in dasselbe Buch zusammen.
+    func zusammen(mit neu: Einsortiert) -> Einsortiert {
+        Einsortiert(buch: neu.buch, angelegt: angelegt || neu.angelegt, dazu: dazu + neu.dazu, schonDrin: schonDrin + neu.schonDrin,
+                    offen: offen + neu.offen, fehler: [fehler, neu.fehler].compactMap { $0 }.joined(separator: "\n").nilWennLeer)
+    }
 }
 
 /// Spricht mit Tandoors Schnittstelle. Das ZIP geht an denselben Import wie beim Hochladen im Browser.
@@ -305,7 +322,7 @@ final class Tandoor: NSObject, URLSessionTaskDelegate {
         case 401, 403:
             throw TandoorFehler("Tandoor nimmt den Token nicht an. Er ist falsch, abgelaufen oder hat nicht den Scope „read write“.")
         case 413:
-            throw TandoorFehler("Der Webserver vor Tandoor lehnt die Datei als zu groß ab. Sende weniger Rezepte auf einmal.")
+            throw ZuGross()
         case 429:
             throw TandoorFehler("Tandoor nimmt gerade keine weiteren Importe an. Versuch es in einer Stunde noch einmal.")
         default: return (http.statusCode, daten)

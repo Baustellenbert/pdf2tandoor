@@ -256,19 +256,36 @@ final class Ablage: ObservableObject {
             var gesamt = Importergebnis()
             do {
                 for gruppe in gruppen {
-                    let rezepte = gruppe.auftraege.flatMap(\.ergebnisse)
-                    let teil = try await tandoor.importieren(packen(rezepte), namen: rezepte.map(\.recipe.name))
-                    gesamt.neu += teil.neu
-                    gesamt.vorhanden += teil.vorhanden
-                    gesamt.protokoll += teil.protokoll
-                    if let fehler = teil.fehler { gesamt.fehler = [gesamt.fehler, fehler].compactMap { $0 }.joined(separator: "\n") }
-                    for auftrag in gruppe.auftraege {
-                        if let i = auftraege.firstIndex(where: { $0.id == auftrag.id }) { auftraege[i].gesendet = true }
-                    }
-                    if let buch = gruppe.buch, !teil.protokoll.isEmpty {
-                        let stand = await tandoor.einsortieren(teil.protokoll, in: buch)
-                        gesamt.kochbuecher.append(stand)
-                        ersetzen(buch, durch: stand.buch)
+                    var buch = gruppe.buch
+                    var stand: Einsortiert?
+                    // Rezepte mit Auftrag, damit ein Auftrag als gesendet gilt, sobald alle seine Rezepte angekommen sind
+                    var offen = gruppe.auftraege.flatMap { auftrag in auftrag.ergebnisse.map { (auftrag: auftrag.id, ergebnis: $0) } }
+                    var stapel = Self.paketgroesse
+                    defer { if let stand { gesamt.kochbuecher.append(stand) } }
+                    while !offen.isEmpty {
+                        let paket = Array(offen.prefix(stapel))
+                        let rezepte = paket.map(\.ergebnis)
+                        let teil: Importergebnis
+                        do {
+                            teil = try await tandoor.importieren(packen(rezepte), namen: rezepte.map(\.recipe.name))
+                        } catch is ZuGross where paket.count > 1 {
+                            stapel = max(1, paket.count / 2)    // Webserver lässt nur kleinere Anfragen durch
+                            continue
+                        }
+                        offen.removeFirst(paket.count)
+                        gesamt.neu += teil.neu
+                        gesamt.vorhanden += teil.vorhanden
+                        gesamt.protokoll += teil.protokoll
+                        if let fehler = teil.fehler { gesamt.fehler = [gesamt.fehler, fehler].compactMap { $0 }.joined(separator: "\n") }
+                        for id in Set(paket.map(\.auftrag)) where !offen.contains(where: { $0.auftrag == id }) {
+                            if let i = auftraege.firstIndex(where: { $0.id == id }) { auftraege[i].gesendet = true }
+                        }
+                        if let ziel = buch, !teil.protokoll.isEmpty {
+                            let neu = await tandoor.einsortieren(teil.protokoll, in: ziel)
+                            stand = stand.map { $0.zusammen(mit: neu) } ?? neu
+                            ersetzen(ziel, durch: neu.buch)
+                            buch = neu.buch
+                        }
                     }
                 }
             } catch {
@@ -283,6 +300,9 @@ final class Ablage: ObservableObject {
             if gesamt.fehler == nil, gesamt.vorhanden.isEmpty, gesamt.kochbuecher.allSatisfy(\.geklappt) { ungesichert = false }
         }
     }
+
+    /// So viele Rezepte gehen in einen Import. Mit Fotos wird ein ZIP schnell größer, als der Webserver vor Tandoor annimmt.
+    static let paketgroesse = 3
 
     private func packen(_ ergebnisse: [Ergebnis]) async throws -> Data {
         let rezepte = ergebnisse.map(\.bereinigt)
