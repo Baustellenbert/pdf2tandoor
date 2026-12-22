@@ -193,7 +193,7 @@ final class NachruestListe: ObservableObject {
 
     // MARK: Ablage
 
-    private static var ordner: URL {
+    static var ordner: URL {
         let basis = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(Bundle.main.bundleIdentifier ?? "local.rezept2tandoor")
         try? FileManager.default.createDirectory(at: basis, withIntermediateDirectories: true)

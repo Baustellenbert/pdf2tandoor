@@ -10,10 +10,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) { Self.ablage.aufraeumen() }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard Self.ablage.offen > 0 || (Self.ablage.ungesichert && Self.ablage.anzahlRezepte > 0) else { return .terminateNow }
+        // Die Liste steht nach dem nächsten Start wieder da, Angefangenes liest die App dann neu
+        guard !Self.ablage.listeSichern(), !Self.ablage.auftraege.isEmpty else { return .terminateNow }
         let frage = NSAlert()
         frage.messageText = "Wirklich beenden?"
-        frage.informativeText = "Die gelesenen Rezepte sind noch nicht für Tandoor gespeichert und gehen sonst verloren."
+        frage.informativeText = "Die Liste lässt sich nicht sichern. Die gelesenen Rezepte gehen sonst verloren."
         frage.addButton(withTitle: "Abbrechen")
         frage.addButton(withTitle: "Trotzdem beenden")
         return frage.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
@@ -36,6 +37,7 @@ struct Rezept2TandoorApp: App {
             }
             CommandGroup(after: .newItem) {
                 Button("Kochbuch wählen …") { AppDelegate.ablage.kochbuchOffen = true }.keyboardShortcut("k")
+                Button("Gesendete aus der Liste entfernen") { AppDelegate.ablage.gesendeteEntfernen() }
                 Button("Bilder für Tandoor …") { AppDelegate.ablage.bilder.offen = true }.keyboardShortcut("b")
                 Button("Openverse-Konto …") { AppDelegate.ablage.bilder.kontoOffen = true }
                 Toggle("Bilder im Netz suchen", isOn: Binding(get: { AppDelegate.ablage.bilder.imNetz }, set: { AppDelegate.ablage.bilder.imNetz = $0 }))
@@ -55,12 +57,15 @@ struct Hauptfenster: View {
             List(selection: $ablage.auswahl) {
                 ForEach(ablage.auftraege) { auftrag in
                     AuftragZeile(auftrag: auftrag)
-                        .contextMenu { Button("Entfernen") { ablage.entfernen(auftrag.id) } }
+                        .contextMenu {
+                            if auftrag.gesendet { Button("Noch einmal senden") { ablage.erneutSenden(auftrag.id) }.disabled(ablage.sendet) }
+                            Button("Entfernen") { ablage.entfernen(auftrag.id) }
+                        }
                 }
             }
             .navigationSplitViewColumnWidth(min: 220, ideal: 260)
             .safeAreaInset(edge: .top) { KochbuchKnopf() }
-            .safeAreaInset(edge: .bottom) { OllamaHinweis() }
+            .safeAreaInset(edge: .bottom) { ModellLeiste() }
         } detail: {
             if let i = ablage.auftraege.firstIndex(where: { $0.id == ablage.auswahl }) {
                 AuftragAnsicht(auftrag: $ablage.auftraege[i]).id(ablage.auftraege[i].id)
@@ -93,10 +98,10 @@ struct Hauptfenster: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Button { ablage.senden() } label: {
-                    Label(ablage.sendet ? "Wird gesendet …" : "An Tandoor senden", systemImage: "paperplane").labelStyle(.titleAndIcon)
+                    Label(ablage.sendet ? sendeFortschritt : "An Tandoor senden", systemImage: "paperplane").labelStyle(.titleAndIcon)
                 }
                 .disabled(nichtBereit)
-                .help(nichtBereit ? wartegrund : "Alle Rezepte direkt in dein Tandoor importieren")
+                .help(nichtBereit ? wartegrund : "Alle Rezepte, die noch nicht dort sind, in dein Tandoor importieren")
             }
         }
         .navigationSubtitle(untertitel)
@@ -104,6 +109,7 @@ struct Hauptfenster: View {
         .sheet(isPresented: $ablage.kochbuchOffen) { KochbuchAnsicht() }
         .sheet(isPresented: $bilder.offen) { NachruestAnsicht() }
         .sheet(isPresented: $bilder.kontoOffen) { OpenverseAnsicht() }
+        .sheet(item: .init(get: { ablage.seitenFragen.first }, set: { _ in })) { SeitenAnsicht(frage: $0).interactiveDismissDisabled() }
         .bildHinweise(bilder)
         .alert(sendeTitel, isPresented: .init(get: { ablage.gesendet != nil }, set: { if !$0 { ablage.gesendet = nil } })) {
             Button("Tandoor öffnen") { if let url = Zugang.gemerkteAdresse { NSWorkspace.shared.open(url) } }
@@ -112,7 +118,13 @@ struct Hauptfenster: View {
         .fileImporter(isPresented: $oeffnen, allowedContentTypes: Ablage.typen, allowsMultipleSelection: true) {
             if case .success(let urls) = $0 { ablage.annehmen(urls) }
         }
-        .task { await ablage.ollamaPruefen() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await ablage.modellPruefen() }       // in LM Studio kann ein Modell dazugekommen sein
+        }
+        .task {
+            await ablage.modellPruefen()
+            ablage.fortsetzen()
+        }
         .confirmationDialog("Gehören die \(ablage.bilderFrage?.count ?? 0) Bilder zu einem Rezept?",
                             isPresented: .init(get: { ablage.bilderFrage != nil }, set: { if !$0 { ablage.bilderFrage = nil } })) {
             Button("Jedes Bild ist ein Rezept") { ablage.bilderUebernehmen(zusammen: false) }
@@ -138,6 +150,11 @@ struct Hauptfenster: View {
             : bilder.suchtFuerNeue ? "Erst muss die Bildsuche fertig sein, oder du brichst sie bei den Rezepten ab" : "Noch keine Rezepte"
     }
 
+    private var sendeFortschritt: String {
+        guard let stand = ablage.sendeStand, stand.gesamt > 1 else { return "Wird gesendet …" }
+        return "\(stand.fertig) von \(stand.gesamt) gesendet …"
+    }
+
     private var sendeTitel: String {
         switch ablage.gesendet?.neu ?? 0 {
         case 0: ablage.gesendet?.kochbuecher.contains { $0.dazu > 0 } == true ? "Kochbuch ergänzt" : "Nichts importiert"
@@ -151,7 +168,7 @@ struct Hauptfenster: View {
         if !ergebnis.vorhanden.isEmpty {
             teile.append("In Tandoor gibt es schon Rezepte mit diesem Namen, sie wurden übersprungen: \(ergebnis.vorhanden.joined(separator: ", "))")
         }
-        if let fehler = ergebnis.fehler { teile.append("Tandoor meldet einen Fehler:\n\(fehler)") }
+        if let fehler = ergebnis.fehler { teile.append("Nicht alles hat geklappt:\n\(fehler)") }
         teile += ergebnis.kochbuecher.map(buchText)
         return teile.joined(separator: "\n\n")
     }
@@ -199,7 +216,9 @@ struct AuftragZeile: View {
             case .laeuft: ProgressView().controlSize(.small)
             case .fehler: Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
             case .fertig:
-                if auftrag.ergebnisse.contains(where: { !$0.hints.isEmpty }) {
+                if auftrag.erledigt {
+                    Image(systemName: "paperplane.circle.fill").foregroundStyle(.green)
+                } else if auftrag.ergebnisse.contains(where: { !$0.hints.isEmpty }) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 } else {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
@@ -213,26 +232,37 @@ struct AuftragZeile: View {
         case .wartet: "Wartet"
         case .laeuft: "Wird gelesen …"
         case .fehler: "Nicht verarbeitet"
-        case .fertig: auftrag.titel
+        case .fertig: auftrag.ergebnisse.contains(where: \.mussGesendetWerden) ? auftrag.titel : "In Tandoor · \(auftrag.titel)"
         }
     }
 }
 
-struct OllamaHinweis: View {
+/// Fragt bei langen PDFs, welche Seiten gelesen werden sollen.
+struct SeitenAnsicht: View {
     @EnvironmentObject var ablage: Ablage
+    let frage: SeitenFrage
+    @State private var eingabe = ""
+
+    private var auswahl: String? { SeitenFrage.auswahl(eingabe, anzahl: frage.anzahl) }
 
     var body: some View {
-        switch ablage.ollama {
-        case .aus:
-            VStack(alignment: .leading) {
-                Label("Ollama läuft nicht", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                Button("Ollama starten") { ablage.ollamaStarten() }
-            }.padding().frame(maxWidth: .infinity, alignment: .leading)
-        case .ohneModell:
-            Text("In Ollama fehlt das Modell. Im Terminal ausführen:\nollama pull \(Ablage.modell)")
-                .font(.callout).textSelection(.enabled).padding()
-        default: EmptyView()
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Welche Seiten lesen?").font(.title2.bold())
+            Text("„\(frage.datei.lastPathComponent)“ hat \(frage.anzahl) Seiten. Pro Rezept dauert das Lesen etwa 1 bis 2 Minuten, ein ganzes Kochbuch also Stunden.")
+                .fixedSize(horizontal: false, vertical: true)
+            TextField("Seiten", text: $eingabe, prompt: Text("z. B. 12-15, 20")).labelsHidden()
+            Text(eingabe.isEmpty || auswahl != nil ? "Gemeint ist die Seite in der PDF, nicht die gedruckte Seitenzahl." : "Bitte Seiten von 1 bis \(frage.anzahl) angeben, z. B. 12-15, 20.")
+                .font(.caption).foregroundStyle(eingabe.isEmpty || auswahl != nil ? Color.secondary : Color.orange)
+            HStack {
+                Button("Alle Seiten lesen") { ablage.seitenBeantwortet(frage, seiten: nil) }
+                Spacer()
+                Button("Abbrechen") { ablage.seitenFragen.removeAll { $0 == frage } }.keyboardShortcut(.cancelAction)
+                Button("Lesen") { ablage.seitenBeantwortet(frage, seiten: auswahl) }
+                    .keyboardShortcut(.defaultAction).disabled(auswahl == nil)
+            }
         }
+        .padding(20)
+        .frame(width: 440)
     }
 }
 
@@ -318,6 +348,10 @@ struct RezeptFelder: View {
             if ergebnis.recipe.zutatenGetrennt {
                 ForEach(ergebnis.recipe.steps.indices, id: \.self) { schritt in
                     ZutatenAbschnitt(ergebnis: $ergebnis, schritt: schritt, getrennt: true)
+                }
+                Section {
+                    Button("Alle Zutaten in den ersten Schritt legen", systemImage: "arrow.up.to.line") { ergebnis.recipe.zutatenZusammenlegen() }
+                        .buttonStyle(.borderless)
                 }
             } else {
                 ZutatenAbschnitt(ergebnis: $ergebnis, schritt: 0, getrennt: false)

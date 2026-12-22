@@ -9,6 +9,7 @@ dazu der allgemeine Programmname im User-Agent. Nie Rezepttext, Zutaten, Adresse
 """
 import base64
 import html
+import http.client
 import io
 import ipaddress
 import json
@@ -25,10 +26,13 @@ import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_c
 from PIL import Image, ImageFilter, ImageOps
 
+import modell
+from modell import ModellFehler
+
 pillow_heif.register_heif_opener()
 
 PROGRAMM = "Rezept2Tandoor"
-VERSION = "1.3.1"
+VERSION = "1.4"
 REPO = "https://github.com/Baustellenbert/pdf2tandoor"
 USER_AGENT = f"{PROGRAMM}/{VERSION} (+{REPO})"
 
@@ -37,6 +41,7 @@ MIN_SEITE = 500            # kleinere Fotos aus dem Netz sind zu grob für die R
 MAX_DOWNLOAD = 15_000_000  # Bytes
 MAX_PRUEFUNGEN = 8         # so viele Bilder aus dem Netz sieht sich das Modell je Rezept an
 MAX_BEGRIFFE = 3
+MAX_AUSFAELLE = 3          # so viele Bilder einer Quelle dürfen nicht laden, dann ist die nächste dran
 
 # Lizenzen, die Nutzung samt Namensnennung erlauben. Keine NC (nichtkommerziell) und keine ND (keine Bearbeitung).
 ERLAUBT = {"cc0", "pdm", "by", "by-sa"}
@@ -52,10 +57,6 @@ class QuelleFehler(Exception):
     def __init__(self, text, code=0):
         super().__init__(text)
         self.code = code
-
-
-class ModellFehler(Exception):
-    """Ollama antwortet nicht oder nicht brauchbar."""
 
 
 # --- Foto in einer Vorlage finden ---------------------------------------------
@@ -195,50 +196,11 @@ def fill_holes(grid):
 def ask_vision(prompt, pictures, schema, model, host):
     """Fragt das Modell zu Bildern. Gibt die Antwort passend zum Schema zurück."""
     images = [base64.b64encode(encode_jpeg(shrink(p, 896), 85)).decode() for p in pictures]
-    request = urllib.request.Request(
-        f"{host.rstrip('/')}/api/chat",
-        data=json.dumps({
-            "model": model,
-            "messages": [{"role": "user", "content": prompt, "images": images}],
-            "format": schema,
-            "stream": False,
-            "think": False,
-            "options": {"temperature": 0, "num_ctx": 8192, "num_predict": 600},
-        }).encode(),
-        headers={"Content-Type": "application/json"},
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=1800) as response:
-            answer = json.load(response)
-        content = json.loads(answer["message"]["content"])
-        return {key: content[key] for key in schema["required"]}
-    except urllib.error.HTTPError as e:
-        raise ModellFehler(f"Ollama meldet: {e.read().decode(errors='replace')[:200]}")
-    except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-        raise ModellFehler(f"Ollama ist unter {host} nicht erreichbar ({e})")
-    except (KeyError, TypeError, json.JSONDecodeError):
-        raise ModellFehler("Das Modell hat keine verwertbare Antwort geliefert.")
+    return modell.fragen(prompt, schema, model, host, images)
 
 
 def ask_text(prompt, schema, model, host):
-    request = urllib.request.Request(
-        f"{host.rstrip('/')}/api/chat",
-        data=json.dumps({
-            "model": model, "messages": [{"role": "user", "content": prompt}], "format": schema, "stream": False,
-            "think": False, "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 400},
-        }).encode(),
-        headers={"Content-Type": "application/json"},
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=1800) as response:
-            content = json.loads(json.load(response)["message"]["content"])
-        return {key: content[key] for key in schema["required"]}
-    except urllib.error.HTTPError as e:
-        raise ModellFehler(f"Ollama meldet: {e.read().decode(errors='replace')[:200]}")
-    except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-        raise ModellFehler(f"Ollama ist unter {host} nicht erreichbar ({e})")
-    except (KeyError, TypeError, json.JSONDecodeError):
-        raise ModellFehler("Das Modell hat keine verwertbare Antwort geliefert.")
+    return modell.fragen(prompt, schema, model, host, antwort_token=400)
 
 
 # --- Prüfen, ob ein Bild das Gericht zeigt ------------------------------------
@@ -394,7 +356,7 @@ def original_photo(pdf, paths, pages, name, model, host):
 
     Erst eingebettete Bilder eines PDFs, dann ein Ausschnitt der Seite: Das Modell zeigt, wo das Foto ist.
     Das Modell sieht jeden Kandidaten, damit weder ein Logo noch ein Finger noch ein anderes Gericht durchgeht.
-    Gelingt das Modell nicht (Ollama weg), gibt es kein Bild statt eines ungeprüften.
+    Gelingt das Modell nicht (LM Studio weg, oder es kann keine Bilder ansehen), gibt es kein Bild statt eines ungeprüften.
     """
     candidates = embedded_photos(pdf, pages) if pdf is not None else iter(())
     tried = 0
@@ -464,7 +426,7 @@ def fetch(url, limit=2_000_000, tries=3, headers=None, post=None):
                 time.sleep(min(max(wait, 2), 60))
                 continue
             raise QuelleFehler(f"{host} antwortet mit {e.code}", e.code)
-        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
+        except (OSError, http.client.HTTPException) as e:       # auch mitten im Laden abgebrochen
             if attempt == tries - 1:
                 raise OhneNetz(str(getattr(e, "reason", e)))
             time.sleep(2)
@@ -670,15 +632,17 @@ def web_image(name, model, host, use_openverse=True, state=None, log=lambda text
     state merkt sich über mehrere Rezepte, dass Openverse gebremst hat.
     """
     state = state if state is not None else {}
+    if not modell.kann_sehen(modell.bereit(model, host)["eintrag"]):
+        raise ModellFehler(f"Das Modell „{model}“ kann keine Bilder ansehen und Treffer deshalb nicht prüfen. Wähle eins mit Bildverständnis.")
     terms = search_terms(name, model, host)
     log(f"Suchbegriffe: {', '.join(terms)}")
     if not terms:
         return None, "Der Name sagt nicht, welches Gericht es ist."
-    best, checked, seen, errors = None, 0, set(), []
+    best, checked, seen, errors, offline, answered = None, 0, set(), [], None, False
     for source in ("commons", "openverse"):
         if source == "openverse" and (not use_openverse or state.get("openverse_aus") or best):
             continue
-        candidates = []
+        candidates, failed = [], 0
         for term in terms:
             try:
                 found = search_commons(term) if source == "commons" else search_openverse(term)
@@ -689,12 +653,18 @@ def web_image(name, model, host, use_openverse=True, state=None, log=lambda text
                 log(f"{source}: {e}")
                 errors.append(str(e))
                 continue
+            except OhneNetz as e:       # diese Quelle ist nicht erreichbar, die andere vielleicht schon
+                log(f"{source}: {e}")
+                errors.append(f"{source} ist nicht erreichbar ({e})")
+                offline = offline or e
+                break
+            answered = True
             for item in found:
                 if item["bild_url"] not in seen:
                     seen.add(item["bild_url"])
                     candidates.append(item)
         for candidate in candidates:
-            if checked >= MAX_PRUEFUNGEN:
+            if checked >= MAX_PRUEFUNGEN or failed >= MAX_AUSFAELLE:
                 break
             try:
                 data = fetch(candidate["bild_url"], MAX_DOWNLOAD)
@@ -702,6 +672,11 @@ def web_image(name, model, host, use_openverse=True, state=None, log=lambda text
                     picture = ImageOps.exif_transpose(source_image).convert("RGB")
             except (QuelleFehler, OSError, Image.DecompressionBombError) as e:
                 log(f"übersprungen: {candidate['titel']} ({e})")
+                continue
+            except OhneNetz as e:       # ein Bild lädt nicht, das nächste vielleicht schon
+                log(f"nicht geladen: {candidate['titel']} ({e})")
+                errors.append(f"Bild nicht geladen ({e})")
+                failed += 1
                 continue
             if min(picture.size) < 400:
                 continue
@@ -715,6 +690,8 @@ def web_image(name, model, host, use_openverse=True, state=None, log=lambda text
         if best:
             break
     if best is None:
+        if offline and not answered:
+            raise offline                       # keine Quelle hat geantwortet
         if errors and not checked:
             raise QuelleFehler(errors[0])       # nichts zu prüfen, weil die Quelle streikte: nicht als "kein Treffer" zählen
         return None, "Kein passendes freies Foto gefunden" if checked else "Keine Bilder zum Gericht gefunden"
@@ -761,5 +738,5 @@ def run_batch(model, host, use_openverse, lines, out, verbose=False):
             answer["fehler"], answer["grund"] = "modell", str(e)
         except QuelleFehler as e:
             answer["fehler"], answer["grund"] = "quelle", str(e)
-        answer["anmeldung"] = _LOGIN["fehler"]
+        answer["anmeldung"], answer["geladen"] = _LOGIN["fehler"], modell.GELADEN
         print(json.dumps(answer), file=out, flush=True)

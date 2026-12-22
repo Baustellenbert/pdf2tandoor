@@ -8,6 +8,7 @@ struct BildAntwort: Decodable {
     var quelle: BildQuelle?
     var grund: String
     var fehler: String
+    var geladen: [String]?       // Modelle, die die Engine in LM Studio geladen hat
     var anmeldung: String?       // Openverse hat die Zugangsdaten abgelehnt (Text), sonst leer
 }
 
@@ -21,8 +22,8 @@ final class BildLaeufer {
     private var eingabe: FileHandle?
     private var zeilen: AsyncLineSequence<FileHandle.AsyncBytes>.AsyncIterator?
 
-    func suchen(id: String, name: String) async throws -> BildAntwort {
-        if prozess == nil { try starten() }
+    func suchen(id: String, name: String, modell: [String]) async throws -> BildAntwort {
+        if prozess == nil { try starten(modell) }
         guard let eingabe, var zeilen else { throw Abbruch() }
         let auftrag = try JSONSerialization.data(withJSONObject: ["id": id, "name": name]) + Data("\n".utf8)
         try eingabe.write(contentsOf: auftrag)
@@ -36,11 +37,11 @@ final class BildLaeufer {
         return antwort
     }
 
-    private func starten() throws {
+    private func starten(_ modell: [String]) throws {
         signal(SIGPIPE, SIG_IGN)       // ein beendeter Prozess soll beim Schreiben einen Fehler geben, nicht die App beenden
         let p = Process()
         p.executableURL = Bundle.main.resourceURL!.appendingPathComponent("werkzeug/rezept2tandoor")
-        p.arguments = ["--bildsuche", "--modell", Ablage.modell]
+        p.arguments = ["--bildsuche"] + modell
         if let konto = OpenverseKonto.laden() {
             p.environment = ProcessInfo.processInfo.environment.merging(konto.umgebung) { $1 }
         }
@@ -122,7 +123,8 @@ final class BildSucher: ObservableObject {
 
     /// Nach dem Lesen: Rezepte ohne Bild bekommen eine Suche.
     func neueRezepte(_ ergebnisse: [Ergebnis]) {
-        guard imNetz else { return }
+        // Ohne Bildverständnis ließe sich kein Treffer prüfen, das steht schon bei der Modellauswahl
+        guard imNetz, ablage?.gewaehltesModell?.siehtBilder != false else { return }
         for ergebnis in ergebnisse where ergebnis.photo == nil { suchen(ergebnis) }
     }
 
@@ -196,6 +198,12 @@ final class BildSucher: ObservableObject {
         weiter()
     }
 
+    /// Anderes Modell oder andere Adresse: Die Engine startet damit neu.
+    func modellGeaendert() {
+        laeufer.beenden()
+        weiter()
+    }
+
     func beenden() {
         schleife?.cancel()
         laeufer.beenden()
@@ -226,17 +234,22 @@ final class BildSucher: ObservableObject {
 
     private func abarbeiten() async {
         guard let ablage else { return }
-        await ablage.ollamaPruefen()
-        guard ablage.ollama == .bereit else {
-            meldeFehler(ablage.ollama == .aus ? "Ollama läuft nicht, die Bildsuche ist angehalten." : "In Ollama fehlt das Modell \(Ablage.modell).")
+        await ablage.modellPruefen()
+        if ablage.modellStand == .bereit, ablage.gewaehltesModell?.siehtBilder == false {
+            meldeFehler("Das gewählte Modell versteht keine Bilder und kann Treffer nicht prüfen. Wähle links unten eins mit Bildverständnis.")
+            return
+        }
+        guard ablage.modellStand == .bereit else {
+            meldeFehler("Die Bildsuche ist angehalten. \(ablage.modellFehlt ?? "")")
             return
         }
         while !Task.isCancelled, !vorrang, imNetz, let aufgabe = naechste() {
             aktuell = aufgabe
             if case .neu(let id) = aufgabe.ziel { stand[id] = .sucht }
             do {
-                let antwort = try await laeufer.suchen(id: aufgabe.id, name: aufgabe.name)
+                let antwort = try await laeufer.suchen(id: aufgabe.id, name: aufgabe.name, modell: ablage.modellArgumente)
                 fehlerInFolge = 0
+                ablage.geladenMerken(antwort.geladen)
                 if let text = antwort.anmeldung, !text.isEmpty, text != anmeldungGemeldet {
                     anmeldungGemeldet = text
                     meldung = text + " Das Konto lässt sich im Menü „Ablage“ unter „Openverse-Konto …“ ändern."
@@ -306,7 +319,7 @@ struct BildHinweise: ViewModifier {
                 Button("Im Netz suchen") { sucher.hinweisBeantwortet(erlaubt: true) }
                 Button("Nicht suchen", role: .cancel) { sucher.hinweisBeantwortet(erlaubt: false) }
             } message: {
-                Text("Fehlt einem Rezept das Bild, sucht die App eins zum Gericht auf Wikimedia Commons und Openverse (frei lizenzierte Fotos). Dorthin geht nur der Name des Gerichts, nie der Rezepttext, deine Tandoor-Adresse oder dein Token. Ob ein Bild passt, prüft das Modell auf deinem Mac. Das lässt sich jederzeit im Menü „Ablage“ ausschalten.")
+                Text("Fehlt einem Rezept das Bild, sucht die App eins zum Gericht auf Wikimedia Commons und Openverse (frei lizenzierte Fotos). Dorthin geht nur der Name des Gerichts, nie der Rezepttext, deine Tandoor-Adresse oder dein Token. Ob ein Bild passt, prüft das Modell in LM Studio. Das lässt sich jederzeit im Menü „Ablage“ ausschalten.")
             }
             .alert("Bildsuche", isPresented: .init(get: { sucher.meldung != nil }, set: { if !$0 { sucher.meldung = nil } })) {
                 Button("OK") {}

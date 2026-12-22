@@ -11,10 +11,8 @@ SDK=/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk
 [ -d "$SDK" ] || SDK=$(xcrun --show-sdk-path)
 
 echo "1/4 Werkzeug verpacken"
-[ -x "$BAU/venv/bin/pyinstaller" ] || {
-  "$PYTHON" -m venv "$BAU/venv"
-  "$BAU/venv/bin/pip" install -q --disable-pip-version-check -r ../requirements.txt pyinstaller
-}
+[ -x "$BAU/venv/bin/pip" ] || "$PYTHON" -m venv "$BAU/venv"
+"$BAU/venv/bin/pip" install -q --disable-pip-version-check -r ../requirements.txt pyinstaller==6.22.3
 "$BAU/venv/bin/pyinstaller" --noconfirm --log-level ERROR --onedir --name rezept2tandoor \
   --distpath "$BAU/dist" --workpath "$BAU/work" --specpath "$BAU" ../rezept2tandoor.py
 
@@ -24,8 +22,8 @@ iconutil -c icns -o "$BAU/AppIcon.icns" "$BAU/AppIcon.iconset"
 
 echo "3/4 App kompilieren"
 xcrun swiftc -sdk "$SDK" -parse-as-library -swift-version 5 -O -target "$(uname -m)-apple-macos14.0" \
-  -o "$BAU/Rezept2Tandoor" App.swift Ablage.swift Modelle.swift Tandoor.swift ZugangAnsicht.swift KochbuchAnsicht.swift \
-  BildAnsicht.swift BildSuche.swift NachruestListe.swift NachruestAnsicht.swift TandoorBilder.swift OpenverseKonto.swift
+  -o "$BAU/Rezept2Tandoor" App.swift Ablage.swift Liste.swift Versand.swift Modelle.swift Tandoor.swift ZugangAnsicht.swift KochbuchAnsicht.swift \
+  BildAnsicht.swift BildSuche.swift NachruestListe.swift NachruestAnsicht.swift TandoorBilder.swift OpenverseKonto.swift LMStudio.swift ModellAnsicht.swift
 
 echo "4/4 Zusammensetzen"
 rm -rf "$ZIEL"

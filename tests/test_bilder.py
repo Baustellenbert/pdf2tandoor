@@ -1,4 +1,4 @@
-"""Tests für die Fotosuche auf einer Seite, ohne Ollama: python -m unittest discover tests"""
+"""Tests für die Fotosuche auf einer Seite, ohne LM Studio: python -m unittest discover tests"""
 import sys
 import unittest
 from pathlib import Path
