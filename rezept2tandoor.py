@@ -11,6 +11,7 @@ enthält. Eine einzelne JSON-Datei nimmt dieser Import nicht an.
 import argparse
 import base64
 import difflib
+import difflib
 import io
 import json
 import re
@@ -28,6 +29,7 @@ from PIL import Image, ImageOps
 
 import bilder
 import modell
+import pruefen
 import tags
 
 pillow_heif.register_heif_opener()   # Fotos vom iPhone
@@ -35,6 +37,8 @@ pillow_heif.register_heif_opener()   # Fotos vom iPhone
 MIN_TEXT_CHARS = 80       # weniger Text auf einer Seite: Texterkennung auf das Seitenbild anwenden
 MAX_CONTEXT = 32768       # Obergrenze für das Kontextfenster des Modells
 MAX_ANSWER = 8192         # Platz für die Antwort
+PICTURE_SIZE = 1600       # längere Seite der Bilder für den Vergleich mit dem Foto
+MAX_PICTURES = 3          # so viele Seiten sieht sich das Modell dabei höchstens an
 MAX_PART = 12000          # so viele Zeichen liest das Modell höchstens auf einmal, längere Dokumente in Teilen
 
 INGREDIENT_LINE = re.compile(
@@ -314,8 +318,9 @@ def count_umlauts(text):
     return len(re.findall("[äöüß]", text.lower()))
 
 
-def picture_text(picture):
-    """Text eines Fotos in Leserichtung. Getrennte Tabellenspalten werden mit | markiert."""
+def picture_text(picture, proofread=None):
+    """Text eines Fotos in Leserichtung. Getrennte Tabellenspalten werden mit | markiert.
+    proofread(Bild, Textkästen) berichtigt Lesefehler."""
     boxes = recognize(picture)
     # Sehr kurze Texte wie "1 l" übersieht die Erkennung auf der ganzen Seite, in Ausschnitten nicht
     strips = 5
@@ -334,6 +339,8 @@ def picture_text(picture):
                 # Auf der ganzen Seite gehen Umlaute in Überschriften verloren: "HACKBALLCHEN", "SOBE"
                 if without_umlauts(text) == without_umlauts(boxes[k][4]) and count_umlauts(text) > count_umlauts(boxes[k][4]):
                     boxes[k] = (*boxes[k][:4], text)
+    if proofread:
+        boxes = proofread(picture, boxes)
     # auf die Maße einer A4-Seite bringen, quer gedruckten Text am Rand weglassen
     height, width = 842, 842 * picture.width / picture.height
     boxes = [(b[0] * width, b[1] * height, b[2] * width, b[3] * height, b[4]) for b in boxes]
@@ -350,19 +357,19 @@ def picture_text(picture):
     return "\n\n".join(blocks)
 
 
-def read_pdf(pdf, pages):
+def read_pdf(pdf, pages, proofread=None):
     """Gibt den Text jeder Seite zurück."""
     texts = []
     for number in pages:
         page = pdf[number - 1]
         text = fix_fractions(page_text(page))
         if len(text) < MIN_TEXT_CHARS:
-            text = picture_text(page.render(scale=3000 / max(page.get_size())).to_pil().convert("RGB"))
+            text = picture_text(page.render(scale=3000 / max(page.get_size())).to_pil().convert("RGB"), proofread)
         texts.append(text)
     return texts
 
 
-def read_images(paths):
+def read_images(paths, proofread=None):
     """Wie read_pdf, jedes Bild zählt als eine Seite."""
     texts = []
     for path in paths:
@@ -372,7 +379,7 @@ def read_images(paths):
         except (OSError, Image.DecompressionBombError) as e:
             raise RezeptFehler(f"Bild {path.name} lässt sich nicht öffnen ({e})")
         picture.thumbnail((4000, 4000))
-        texts.append(picture_text(picture))
+        texts.append(picture_text(picture, proofread))
     return texts
 
 
@@ -384,12 +391,12 @@ def encode_jpeg(picture):
 
 # --- Modell ------------------------------------------------------------------
 
-def ask_model(prompt, schema, model, host):
-    needed = len(prompt) // 3 + MAX_ANSWER
+def ask_model(prompt, schema, model, host, pictures=()):
+    needed = len(prompt) // 3 + MAX_ANSWER + 1500 * len(pictures)
     if needed > MAX_CONTEXT:
         raise ZuLang("Auf einer Seite steht zu viel Text für einen Durchgang")
     try:
-        return modell.fragen(prompt, schema, model, host, antwort_token=MAX_ANSWER, kontext=max(modell.KONTEXT, needed))
+        return modell.fragen(prompt, schema, model, host, pictures, antwort_token=MAX_ANSWER, kontext=max(modell.KONTEXT, needed))
     except modell.ZuLang as e:
         raise ZuLang(str(e))
     except modell.ModellFehler as e:
@@ -538,6 +545,16 @@ def clean(raw):
             m = re.match(r"\s*(\d[\d.,/\s]*[¼-¾⅐-⅞]?|[¼-¾⅐-⅞])\s*(?=[^\W\d])", item["zeile"])
             if m:
                 item["menge"] = m[1].strip()
+        # Einheit vergessen: "400 ml Sahne"
+        m = re.match(rf"\s*{re.escape(item['menge'].strip())}\s*(g|kg|mg|ml|cl|dl|l|EL|TL)\s", item["zeile"]) if item["menge"].strip() else None
+        if m and not item["einheit"].strip():
+            item["einheit"] = m[1]
+        # "Sahne oder 200 ml Milch": Die andere Möglichkeit mit eigener Menge ist eine Notiz
+        m = re.match(r"(.+?)\s+(oder\s+[\d¼-¾⅐-⅞].*)", item["name"].strip())
+        if m:
+            item["name"] = m[1]
+            if m[2] not in item["notiz"]:
+                item["notiz"] = ", ".join(x for x in (item["notiz"], m[2]) if x)
     raw["zutaten"] = split_lists(raw["zutaten"])
     # Der Rezeptname steht über der Liste (oder als Seitenkopf mittendrin) und ist keine Zutat
     raw["zutaten"] = [i for i in raw["zutaten"] if not (is_title(i["name"], raw["name"]) and not i["menge"].strip() and not i["einheit"].strip())]
@@ -739,9 +756,42 @@ def is_part(short, long):
     return short != long and (len(short) >= 4 or short == "ol") and long.endswith(short)
 
 
+def group_starts(items, found):
+    """Ab welchem Schritt eine Zutatengruppe dran ist. Zucker oder Eigelb gibt es oft in Teig und Füllung, dann zählt für
+    die Füllung nicht der erste Schritt mit Zucker. Die erste Gruppe beginnt vorn, jede weitere mit einer Zutat, die nur
+    sie hat, sonst dort, wo die meisten ihrer Zutaten stehen."""
+    groups = {}
+    for item in items:
+        groups.setdefault(item["gruppe"].strip(), []).append(stems(item["name"], nouns=True))
+    starts = {}
+    for name, wanted in groups.items():
+        starts[name] = 0
+        if not name or len(starts) == 1:
+            continue
+        others = set().union(*(w for other, names in groups.items() if other != name for w in names))
+        own = set().union(*wanted) - others
+        first = next((k for k, words in enumerate(found) if own & words), None)
+        if first is None:       # bei Gleichstand der spätere Schritt, die Gruppe steht ja auch weiter hinten
+            counts = [sum(bool(w & words) for w in wanted) for words in found]
+            first = max(range(len(found)), key=lambda k: (counts[k], k)) if any(counts) else 0
+        starts[name] = first
+    return starts
+
+
+def fix_groups(raw, source):
+    """Verschreibt sich das Modell bei einer Zwischenüberschrift ("Für den Te1ig"), gilt die gedruckte Zeile."""
+    lines = [line.strip() for line in source.splitlines() if line.strip()]
+    haystack = normalize(source)
+    for item in raw["zutaten"]:
+        group = item["gruppe"].strip()
+        if group and normalize(group) not in haystack:
+            best = difflib.get_close_matches(group, lines, 1, 0.85)
+            item["gruppe"] = best[0] if best else group
+
+
 def assign_steps(items, steps):
-    """Nummer des Schritts für jede Zutat: der erste, in dem sie vorkommt. Lässt sich weniger als die Hälfte zuordnen,
-    ist der Text dafür nicht geeignet und alle bleiben wie im Original zusammen am ersten Schritt."""
+    """Nummer des Schritts für jede Zutat: der erste, in dem sie vorkommt, bei mehreren Gruppen ab dem Beginn ihrer Gruppe.
+    Lässt sich weniger als die Hälfte zuordnen, ist der Text dafür nicht geeignet und alle bleiben wie im Original zusammen am ersten Schritt."""
     if len(steps) < 2 or not items:
         return [0] * len(items)
     found = [stems(f"{s['titel']} {s['anweisung']}") for s in steps]
@@ -749,6 +799,7 @@ def assign_steps(items, steps):
     # "Alle Zutaten verrühren". "Alle Zutaten für den Teig" gilt dagegen nur für einen Teil.
     everything = next((k for k, s in enumerate(steps) if re.search(
         r"(?i)\b(?:alle|sämtliche)\s+(?:übrigen\s+|restlichen\s+)?zutaten\b(?!\s+(?:für|des|der|vom)\b)", s["anweisung"])), None)
+    starts = group_starts(items, found)
     result = []
     for item in items:
         group = stems(item["gruppe"], nouns=True)
@@ -757,11 +808,14 @@ def assign_steps(items, steps):
             end = next((k for k in range(part[0] + 1, len(steps)) if titles[k]), len(steps))
             allowed = range(part[0], end)
         else:
-            allowed = range(len(steps))
+            allowed = range(starts[item["gruppe"].strip()], len(steps))
         wanted = stems(item["name"], nouns=True)
-        exact = next((k for k in allowed if wanted & found[k]), None)
-        if exact is None:
-            exact = next((k for k in allowed if any(is_part(s, w) for w in wanted for s in found[k])), None)
+        exact = None
+        for area in (allowed,) if part else (allowed, range(allowed.start)):      # notfalls auch vor dem Beginn der Gruppe
+            if exact is None:
+                exact = next((k for k in area if wanted & found[k]), None)
+            if exact is None:
+                exact = next((k for k in area if any(is_part(s, w) for w in wanted for s in found[k])), None)
         if everything is not None and everything in allowed and (exact is None or everything < exact):
             exact = everything
         result.append(part[0] if exact is None and part else exact)
@@ -774,10 +828,23 @@ def assign_steps(items, steps):
     return result
 
 
+def mentions(raw):
+    """Für jede Zutat die Schritte, die sie nennen, ab dem Beginn ihrer Gruppe. Das Grundwort zählt nur, wenn es keine eigene
+    Zutat ist: "Schokolade" meint die Blockschokolade, "Zucker" aber nicht den Puderzucker."""
+    items = raw["zutaten"]
+    found = [stems(f"{s['titel']} {s['anweisung']}") for s in raw["schritte"]]
+    starts, names = group_starts(items, found), [stems(i["name"], nouns=True) for i in items]
+    known = set().union(*names)
+    return [[k for k in range(starts[item["gruppe"].strip()], len(found))
+             if wanted & found[k] or any(is_part(s, w) for w in wanted for s in found[k] - known)] for item, wanted in zip(items, names)]
+
+
 def to_tandoor(raw):
     texts = [s for s in raw["schritte"] if s["anweisung"].strip()]
     items = [item for item in raw["zutaten"] if clip(item["name"], 128)]
-    places = assign_steps(items, texts)
+    # Der Prüfdurchgang hat den Schritt schon bestimmt, sonst zählen die Stichwörter
+    known = bool(items) and all(0 <= item.get("schritt", -1) < len(texts) for item in items)
+    places = [item["schritt"] for item in items] if known else assign_steps(items, texts)
     lists = [ingredient_list([item for item, place in zip(items, places) if place == k]) for k in range(max(1, len(texts)))]
     steps = [{"name": clip(s["titel"], 128), "instruction": s["anweisung"].strip(), "ingredients": lists[order],
               "time": 0, "order": order, "show_as_header": bool(s["titel"].strip()), "show_ingredients_table": True}
@@ -879,11 +946,13 @@ def find_missed(raws, source):
     """Zeilen, die wie eine Zutat mit Menge aussehen, aber in keinem Rezept gelandet sind."""
     found = normalize(" ".join(i["zeile"] + " " + i["gruppe"] for raw in raws for i in raw["zutaten"]))
     inside = ingredient_lines(source) if len(raws) == 1 else []
+    instructions = normalize(" ".join(s["anweisung"] for raw in raws for s in raw["schritte"]))
     items = [i for raw in raws for i in raw["zutaten"]]
 
     def handled(line):      # Portionsangabe, Zwischenüberschrift, Rezeptname oder zusammengelaufene Zeile, deren Zutaten alle da sind
         parts = segments(line.strip())
         return re.match(r"(?i)\s*für\s+(?:ca\.?\s*)?\d", line) is not None \
+            or line.strip().isdigit() or len(words(line)) > 3 and normalize(line) in instructions \
             or any(normalize(i["gruppe"]) == normalize(line.rstrip(": ")) for i in items) \
             or len(raws) == 1 and is_title(line, raws[0]["name"]) or bool(parts) and all(covering(p, items, ("name", "notiz")) is not None for p in parts)
 
@@ -900,7 +969,8 @@ def find_doubts(raw, source):
         doubts.append("keine Zubereitung gefunden")
     if raw["portionen"] <= 0:
         doubts.append("keine Portionszahl gefunden, 1 eingetragen")
-    haystack = normalize(source)
+    # auch ohne Seitenzahl am Rand, die auf Fotos in der Zeile daneben landet: "bestreichen, | 23"
+    haystack = normalize(source) + "\n" + normalize(re.sub(r"(?m)\s*\|\s*\d{1,3}\s*$", "", source))
     used = {}       # Wörter aus allen Feldern, gesammelt pro Zeile
     for item in raw["zutaten"]:
         used.setdefault(item["zeile"], set()).update(
@@ -1029,22 +1099,54 @@ def original_photo(pdf, paths, pages, raw, single, args):
     return bilder.original_photo(None, own, [], raw["name"], args.modell, args.lmstudio) if own else None
 
 
+def can_see(args):
+    try:
+        return modell.kann_sehen(modell.bereit(args.modell, args.lmstudio)["eintrag"])
+    except modell.ModellFehler as e:
+        raise RezeptFehler(str(e))
+
+
+def scanned_pages(pdf, paths, pages, raw):
+    """Seitenbilder eines Rezepts als Base64, wenn sein Text aus der Texterkennung stammt."""
+    pictures = []
+    if pdf is not None:
+        for number in [p for p in raw["seiten"] if p in pages][:MAX_PICTURES]:
+            page = pdf[number - 1]
+            if len(fix_fractions(page_text(page))) < MIN_TEXT_CHARS:
+                pictures.append(page.render(scale=PICTURE_SIZE / max(page.get_size())).to_pil().convert("RGB"))
+    else:
+        own = [paths[p - 1] for p in raw["seiten"] if 1 <= p <= len(paths)] or paths
+        for path in own[:MAX_PICTURES]:
+            with Image.open(path) as source:
+                pictures.append(ImageOps.exif_transpose(source).convert("RGB"))
+    for picture in pictures:
+        picture.thumbnail((PICTURE_SIZE, PICTURE_SIZE), Image.LANCZOS)
+    return [base64.b64encode(encode_jpeg(picture)).decode() for picture in pictures]
+
+
 def process(paths, args):
     """Wertet ein PDF oder ein bzw. mehrere zusammengehörige Bilder aus.
 
     Gibt pro Rezept {"recipe": Tandoor-Daten, "photo": JPEG oder None, "photo_source": None (ein Bild aus dem Netz
     trägt hier seine Quelle), "hints": Hinweise, "tag_info": warum Ernährungs-Tags fehlen} zurück.
     """
-    pdf, pages = None, []
+    pdf, pages, found = None, [], []
+    sees = can_see(args)
+
+    def ask(prompt, schema, pictures):
+        return ask_model(prompt, schema, args.modell, args.lmstudio, pictures)
+
+    def proofread(picture, boxes):
+        return pruefen.gegenlesen(picture, boxes, lambda p: base64.b64encode(encode_jpeg(p)).decode(), ask, found, RezeptFehler)
     if paths[0].suffix.lower() in IMAGE_TYPES:
-        texts = read_images(paths)
+        texts = read_images(paths, proofread if sees else None)
     else:
         try:
             pdf = pdfium.PdfDocument(paths[0])
         except (pdfium.PdfiumError, FileNotFoundError) as e:
             raise RezeptFehler(f"PDF lässt sich nicht öffnen ({e})")
         pages = parse_pages(args.seiten, len(pdf))
-        texts = read_pdf(pdf, pages)
+        texts = read_pdf(pdf, pages, proofread if sees else None)
     plain = "\n".join(texts)
     if len(plain) < MIN_TEXT_CHARS:
         raise RezeptFehler("Kein lesbarer Text gefunden")
@@ -1055,11 +1157,19 @@ def process(paths, args):
     added_lines = []
     for raw in raws:
         clean(raw)
+        fix_groups(raw, plain)
+        raw["schritte"] = [s for s in raw["schritte"] if s["anweisung"].strip()]
         added_lines.append(add_missed(raw, plain) if len(raws) == 1 else [])
     missed = find_missed(raws, plain)
     for raw, added in zip(raws, added_lines):
-        hints = find_doubts(raw, plain)
-        hints += [f"vom Modell übersehen und nachgetragen: „{line}“" for line in added]
+        header_times = (raw["arbeitszeit_min"] > 0 or raw["wartezeit_min"] > 0) and is_printed_time(raw, plain)
+        pictures = scanned_pages(pdf, paths, pages, raw) if sees and added else []
+        doubts = find_doubts(raw, plain)        # vorher, ergänzte Wörter stehen nicht im Original
+        checked = pruefen.pruefen(raw, plain if len(raws) == 1 else "", pictures, added, header_times, ask, mentions, RezeptFehler,
+                                  foto=pdf is None)
+        hints = doubts + pruefen.hinweise_zum_lesen(raw, found) + checked
+        kept = {i["zeile"] for i in raw["zutaten"]}
+        hints += [f"vom Modell übersehen und nachgetragen: „{line}“" for line in added if line in kept]
         photo = original_photo(pdf, paths, pages, raw, len(raws) == 1, args)
         recipe = to_tandoor(raw)
         tag_info, tag_hints = add_tags(recipe, raw, plain, len(raws) == 1, not missed, args)

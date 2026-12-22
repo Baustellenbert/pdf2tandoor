@@ -52,6 +52,33 @@ class Zuordnung(unittest.TestCase):
         steps = [step("Mehl und Butter kneten.", "Teig"), step("Butter schmelzen.", "Soße"), step("Abschmecken.")]
         self.assertEqual(r.assign_steps(items, steps), [0, 0, 1, 1])
 
+    def test_gruppen_ohne_ueberschrift(self):
+        # Zucker, Wasser, Eigelb und Milch gibt es in mehreren Gruppen, "alle Zutaten" meint nur den Teig
+        items = ([item(n, "Für den Teig") for n in ("Weizenmehl", "Zucker", "Milch", "Wasser", "Butter", "Salz")]
+                 + [item(n, "Für die Füllung") for n in ("Haselnusskerne", "Zucker", "Eigelb", "Wasser")]
+                 + [item(n, "Zum Bestreichen") for n in ("Eigelb", "Milch")])
+        steps = [step("Mehl sieben, Zucker, Milch oder Wasser hineingeben."), step("Butter darauf geben, alle Zutaten schnell verkneten."),
+                 step("Haselnusskerne mit Zucker, Eigelb und Wasser verrühren."), step("Eigelb mit Milch verschlagen, Kranz bestreichen.")]
+        self.assertEqual(r.assign_steps(items, steps), [0, 0, 0, 0, 1, 1, 2, 2, 2, 2, 3, 3])
+
+    def test_gruppe_beginnt_mit_eigener_zutat(self):
+        # Die Zwiebel gehört zum ersten Schritt der Soße, auch wenn im nächsten mehr Zutaten stehen
+        items = [item("Mehl", "Teig"), item("Butter", "Teig"), item("Zwiebel", "Soße"), item("Butter", "Soße"), item("Sahne", "Soße")]
+        steps = [step("Mehl und Butter kneten."), step("Zwiebel in Butter anbraten."), step("Zwiebel, Butter und Sahne pürieren.")]
+        self.assertEqual(r.assign_steps(items, steps), [0, 0, 1, 1, 2])
+
+    def test_zutat_vor_beginn_der_gruppe(self):
+        # Die Butter der Soße kommt nur im ersten Schritt vor, sie darf nicht verloren gehen
+        items = [item("Mehl", "Teig"), item("Butter", "Teig"), item("Sahne", "Soße"), item("Butter", "Soße")]
+        steps = [step("Mehl mit Butter kneten."), step("Sahne aufkochen.")]
+        self.assertEqual(r.assign_steps(items, steps), [0, 0, 1, 0])
+
+    def test_gruppe_ohne_eigene_zutat(self):
+        # Alles aus dem Guss gibt es auch im Teig: Es zählt der Schritt mit den meisten Treffern
+        items = [item(n, "Teig") for n in ("Mehl", "Ei", "Milch")] + [item(n, "Guss") for n in ("Ei", "Milch")]
+        steps = [step("Mehl und Ei mischen."), step("Milch zugeben."), step("Ei mit Milch verrühren.")]
+        self.assertEqual(r.assign_steps(items, steps), [0, 0, 1, 2, 2])
+
     def test_nichts_geht_verloren(self):
         items = [item("Mehl", "Für den Teig"), item("Vanille", "Für den Teig"), item("Sahne", "Für den Guss"), item("Salz")]
         got = r.to_tandoor(recipe("Kuchen", items, [step("Ofen vorheizen."), step(""), step("Mehl sieben."), step("Sahne schlagen.")]))["steps"]

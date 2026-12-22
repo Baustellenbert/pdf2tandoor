@@ -37,7 +37,7 @@ Am besten baut man sie auf dem Mac, auf dem sie laufen soll: Auf einem Mac mit �
 3. Rezepte durchsehen, vor allem die mit dem orangen Dreieck. Alle Felder lassen sich ändern, auch die Tags. Über das Menü an jeder Zutat (…) kommt sie in einen anderen Schritt oder an eine andere Stelle.
 4. „An Tandoor senden“ importiert alle Rezepte direkt, die noch nicht dort sind.
 
-Pro Rezept dauert es etwa 1 bis 2 Minuten. Die Bildersuche läuft danach im Hintergrund weiter.
+Pro Rezept aus einem PDF mit Text dauert es etwa 1 bis 2 Minuten, bei Fotos und Scans etwa 2 bis 4 je Seite. Dort liest das Modell jede Zeile am Foto gegen, wenn es Bildverständnis hat, und berichtigt verlesene Wörter. Berichtigungen und unsichere Zahlen stehen in den Hinweisen. Die Bildersuche läuft danach im Hintergrund weiter.
 
 Die Liste bleibt nach dem Beenden erhalten, auch mit deinen Änderungen. Was noch nicht gelesen war, liest die App beim nächsten Start weiter. Beim Start verschwinden nur Einträge, die ganz in Tandoor angekommen sind. Die Daten liegen samt Kopien der Originale in `~/Library/Application Support/local.rezept2tandoor/liste/` und werden gelöscht, sobald du einen Eintrag entfernst.
 
