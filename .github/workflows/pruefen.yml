@@ -1,0 +1,66 @@
+name: Prüfen
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    name: Python ${{ matrix.python }} auf ${{ matrix.system }}
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: ubuntu-latest, python: "3.12" }
+          - { system: ubuntu-latest, python: "3.10" }
+          - { system: macos-latest, python: "3.10" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -r requirements.txt
+      - run: python -m unittest discover tests
+
+  app:
+    name: Mac-App bauen
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Swift-Tests
+        working-directory: app
+        run: |
+          xcrun swiftc -swift-version 5 -o "$RUNNER_TEMP/zutaten" Modelle.swift Versand.swift tests/zutaten/main.swift
+          "$RUNNER_TEMP/zutaten"
+          xcrun swiftc -swift-version 5 -o "$RUNNER_TEMP/versand" Modelle.swift Versand.swift Liste.swift tests/versand/main.swift
+          "$RUNNER_TEMP/versand"
+      - name: App bauen
+        run: PYTHON="$(which python)" BAU="$RUNNER_TEMP/bau" app/bauen.sh
+      - name: Python-Tests mit den Paketen der App
+        run: '"$RUNNER_TEMP/bau/venv/bin/python" -m unittest discover tests'
+      - name: Texterkennung im fertigen Werkzeug
+        run: |
+          "$RUNNER_TEMP/bau/venv/bin/python" -c '
+          from PIL import Image, ImageDraw, ImageFont
+          bild = Image.new("RGB", (1200, 800), "white")
+          schrift = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 44)
+          text = "Linsensuppe\n\nZutaten\n200 g Linsen\n1 Zwiebel\n\nZubereitung\nDie Zwiebel anbraten, dann die Linsen kochen."
+          ImageDraw.Draw(bild).multiline_text((60, 60), text, fill="black", font=schrift)
+          bild.save("probe.png")'
+          # Ohne Ollama endet es nach der Texterkennung mit genau dieser Meldung
+          Rezept2Tandoor.app/Contents/Resources/werkzeug/rezept2tandoor --json probe.png | tee antwort.json || true
+          grep -q "Ollama ist unter" antwort.json
+      - name: App starten
+        run: |
+          Rezept2Tandoor.app/Contents/MacOS/Rezept2Tandoor & app=$!
+          sleep 8
+          kill -0 $app && kill $app

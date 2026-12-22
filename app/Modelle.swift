@@ -133,6 +133,31 @@ struct Rezept: Codable, Equatable {
         ordnen()
     }
 
+    /// Legt alle Zutaten wieder in den ersten Schritt, Gruppen wie „Für den Teig“ bleiben zusammen.
+    mutating func zutatenZusammenlegen() {
+        var ohne: [Zutat] = [], gruppen: [(kopf: Zutat, zutaten: [Zutat])] = []
+        for schritt in steps {
+            var gruppe: Int?
+            for zutat in schritt.ingredients {
+                if zutat.is_header {
+                    gruppe = gruppen.firstIndex { $0.kopf.note == zutat.note }
+                    if gruppe == nil {
+                        gruppen.append((zutat, []))
+                        gruppe = gruppen.count - 1
+                    }
+                } else if let gruppe {
+                    gruppen[gruppe].zutaten.append(zutat)
+                } else {
+                    ohne.append(zutat)
+                }
+            }
+        }
+        for s in steps.indices { steps[s].ingredients = [] }
+        guard !steps.isEmpty else { return }
+        steps[0].ingredients = ohne + gruppen.flatMap { [$0.kopf] + $0.zutaten }
+        ordnen()
+    }
+
     /// Legt eine leere Zutat ans Ende des Schritts an.
     mutating func zutatAnlegen(in schritt: Int) {
         guard steps.indices.contains(schritt) else { return }
@@ -191,6 +216,7 @@ struct Ergebnis: Codable, Equatable, Identifiable {
     var photo_source: BildQuelle?      // gesetzt, wenn das Bild aus dem Netz stammt
     var hints: [String]
     var tag_info: String
+    var versand: Versand?              // gesetzt, sobald das Rezept in Tandoor ist. Die Engine kennt das Feld nicht.
 
     enum CodingKeys: CodingKey { case recipe, photo, photo_source, hints, tag_info }
 
@@ -218,4 +244,50 @@ struct Antwort: Codable {
     var results: [Ergebnis]?
     var vocabulary: [TagGruppe]?
     var error: String?
+}
+
+/// Ein Tandoor-Kochbuch. Ohne id ist es nur ein Name: Gibt es das Buch in Tandoor nicht, entsteht es beim Senden.
+struct Kochbuch: Codable, Equatable {
+    var id: Int?
+    var name: String
+
+    init(id: Int? = nil, name: String) {
+        self.id = id
+        self.name = name
+    }
+
+    /// Aus einer Eingabe, so begrenzt, wie Tandoor den Namen annimmt.
+    init?(eingabe: String) {
+        let name = String(eingabe.split(whereSeparator: \.isWhitespace).joined(separator: " ").unicodeScalars.prefix(128))
+        guard !name.isEmpty else { return nil }
+        self.init(name: name)
+    }
+
+    func heisst(_ anderer: String) -> Bool { name.compare(anderer, options: .caseInsensitive) == .orderedSame }
+
+    /// Das Importformat kennt keine Kochbücher, im ZIP steht der Name deshalb als Schlagwort (höchstens 64 Zeichen).
+    var schlagwort: String {
+        let text = "Kochbuch: \(name)"
+        return text.unicodeScalars.count <= 64 ? text : String(text.unicodeScalars.prefix(63)) + "…"
+    }
+
+    // MARK: Auswahl merken
+
+    private static let schluessel = "kochbuch"
+
+    static var gemerkt: Kochbuch? {
+        UserDefaults.standard.data(forKey: schluessel).flatMap { try? JSONDecoder().decode(Kochbuch.self, from: $0) }
+    }
+
+    static func merken(_ buch: Kochbuch?) {
+        UserDefaults.standard.set(buch.flatMap { try? JSONEncoder().encode($0) }, forKey: schluessel)
+    }
+}
+
+extension Kochbuch {
+    /// Sucht erst nach der id, dann nach dem Namen. So findet die App auch ein inzwischen umbenanntes Buch.
+    static func finden(_ buch: Kochbuch, in buecher: [Kochbuch]) -> Kochbuch? {
+        if let id = buch.id, let treffer = buecher.first(where: { $0.id == id }) { return treffer }
+        return buecher.first { $0.name == buch.name } ?? buecher.first { $0.heisst(buch.name) }
+    }
 }

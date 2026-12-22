@@ -1,28 +1,7 @@
 import AppKit
+import Combine
+import PDFKit
 import UniformTypeIdentifiers
-
-/// Eine Datei, oder mehrere Bilder, die zusammen ein Dokument ergeben.
-struct Auftrag: Identifiable {
-    enum Stand {
-        case wartet, laeuft, fertig, fehler(String)
-    }
-    let id = UUID()
-    let dateien: [URL]
-    let kopien: [URL]
-    var stand = Stand.wartet
-    var ergebnisse: [Ergebnis] = []
-    var kochbuch: Kochbuch?
-    var gesendet = false
-
-    var titel: String { dateien.map(\.lastPathComponent).joined(separator: " + ") }
-    var istFertig: Bool { if case .fertig = stand { true } else { false } }
-    var istOffen: Bool {
-        switch stand {
-        case .wartet, .laeuft: true
-        default: false
-        }
-    }
-}
 
 struct WerkzeugFehler: LocalizedError {
     let errorDescription: String?
@@ -47,7 +26,8 @@ final class Ablage: ObservableObject {
     @Published var sendet = false
     @Published var gesendet: Importergebnis?
     @Published var bilderFrage: [URL]?
-    private(set) var ungesichert = false
+    @Published var sendeStand: (fertig: Int, gesamt: Int)?
+    @Published var seitenFragen: [SeitenFrage] = []
     lazy var bilder = BildSucher(ablage: self)
     lazy var nachruesten = NachruestListe(sucher: bilder)
 
@@ -55,6 +35,33 @@ final class Ablage: ObservableObject {
     private var laufend: UUID?
     private let arbeitsordner = FileManager.default.temporaryDirectory
         .appendingPathComponent("rezept2tandoor-\(UUID().uuidString)")
+    private let speicher = ListenSpeicher(NachruestListe.ordner.appendingPathComponent("liste"))
+    private var beobachter: AnyCancellable?
+    private var letzteAdresse = Zugang.gemerkteAdresse
+
+    init() {
+        auftraege = speicher.laden()
+        auswahl = auftraege.first?.id
+        beobachter = $auftraege.dropFirst().debounce(for: .seconds(1), scheduler: DispatchQueue.main)
+            .sink { [weak self] _ in self?.listeSichern() }
+    }
+
+    /// Schreibt die Liste auf die Platte. Sonst passiert das eine Sekunde nach jeder Änderung von selbst.
+    @discardableResult
+    func listeSichern() -> Bool {
+        do {
+            try speicher.sichern(auftraege)
+            return true
+        } catch {
+            if !sicherungGemeldet { meldung = "Die Liste lässt sich nicht sichern und geht beim Beenden verloren: \(error.localizedDescription)" }
+            sicherungGemeldet = true
+            return false
+        }
+    }
+    private var sicherungGemeldet = false
+
+    /// Liest weiter, was beim letzten Beenden noch nicht fertig war.
+    func fortsetzen() { weiter() }
 
     var anzahlRezepte: Int { auftraege.reduce(0) { $0 + $1.ergebnisse.count } }
     var offen: Int { auftraege.filter(\.istOffen).count }
@@ -70,7 +77,14 @@ final class Ablage: ObservableObject {
             meldung = "Es gehen nur PDFs und Bilder (JPG, PNG, WebP, HEIC, TIFF). Andere Dateien wurden ausgelassen."
         }
         let bilder = passend.filter { $0.pathExtension.lowercased() != "pdf" }
-        for pdf in passend where pdf.pathExtension.lowercased() == "pdf" { hinzufuegen([pdf]) }
+        for pdf in passend where pdf.pathExtension.lowercased() == "pdf" {
+            // Ein ganzes Kochbuch dauert Stunden, meist sind nur ein paar Seiten gemeint
+            if let anzahl = PDFDocument(url: pdf)?.pageCount, anzahl > SeitenFrage.abSeiten {
+                seitenFragen.append(SeitenFrage(datei: pdf, anzahl: anzahl))
+            } else {
+                hinzufuegen([pdf])
+            }
+        }
         if bilder.count > 1 {
             bilderFrage = (bilderFrage ?? []) + bilder
         } else if !bilder.isEmpty {
@@ -86,9 +100,16 @@ final class Ablage: ObservableObject {
         if zusammen { hinzufuegen(bilder) } else { bilder.forEach { hinzufuegen([$0]) } }
     }
 
-    private func hinzufuegen(_ dateien: [URL]) {
+    /// seiten: nil liest die ganze PDF.
+    func seitenBeantwortet(_ frage: SeitenFrage, seiten: String?) {
+        seitenFragen.removeAll { $0 == frage }
+        hinzufuegen([frage.datei], seiten: seiten)
+    }
+
+    private func hinzufuegen(_ dateien: [URL], seiten: String? = nil) {
         // Mit Kopien arbeiten: Das Original darf inzwischen verschoben werden
-        let ordner = arbeitsordner.appendingPathComponent(UUID().uuidString)
+        let id = UUID()
+        let ordner = speicher.ordner(id)
         do {
             try FileManager.default.createDirectory(at: ordner, withIntermediateDirectories: true)
             let kopien = try dateien.enumerated().map { nummer, datei in
@@ -96,9 +117,11 @@ final class Ablage: ObservableObject {
                 try FileManager.default.copyItem(at: datei, to: ziel)
                 return ziel
             }
-            auftraege.append(Auftrag(dateien: dateien, kopien: kopien, kochbuch: kochbuch))
+            auftraege.append(Auftrag(id: id, dateien: dateien, kopien: kopien, seiten: seiten, kochbuch: kochbuch))
+            listeSichern()
         } catch {
             meldung = "Die Datei lässt sich nicht lesen: \(error.localizedDescription)"
+            try? FileManager.default.removeItem(at: ordner)
             return
         }
         if auswahl == nil { auswahl = auftraege.last?.id }
@@ -111,6 +134,10 @@ final class Ablage: ObservableObject {
         }
         auftraege.removeAll { $0.id == id }
         if auswahl == id { auswahl = auftraege.first?.id }
+    }
+
+    func gesendeteEntfernen() {
+        for auftrag in auftraege where auftrag.erledigt { entfernen(auftrag.id) }
     }
 
     func wiederholen(_ id: UUID) {
@@ -136,7 +163,7 @@ final class Ablage: ObservableObject {
             do {
                 if ollama == .aus { throw WerkzeugFehler(errorDescription: "Ollama läuft nicht. Bitte starten und erneut versuchen.") }
                 if ollama == .ohneModell { throw WerkzeugFehler(errorDescription: "In Ollama fehlt das Modell \(Self.modell).") }
-                let daten = try await werkzeug(["--json", "--zusammen", "--modell", Self.modell] + auftrag.kopien.map(\.path))
+                let daten = try await werkzeug(["--json", "--zusammen", "--modell", Self.modell] + (auftrag.seiten.map { ["--seiten", $0] } ?? []) + auftrag.kopien.map(\.path))
                 let antwort = try JSONDecoder().decode(Antwort.self, from: daten)
                 if let fehler = antwort.error { throw WerkzeugFehler(errorDescription: fehler) }
                 ergebnisse = antwort.results ?? []
@@ -151,7 +178,6 @@ final class Ablage: ObservableObject {
             if let j = auftraege.firstIndex(where: { $0.id == auftrag.id }) {
                 auftraege[j].stand = stand
                 auftraege[j].ergebnisse = ergebnisse
-                if !ergebnisse.isEmpty { ungesichert = true }
                 bilder.neueRezepte(auftraege[j].ergebnisse)
             }
             weiter()
@@ -180,6 +206,7 @@ final class Ablage: ObservableObject {
     }
 
     func aufraeumen() {
+        beobachter = nil        // Das abgebrochene Lesen soll nicht als Fehler gesichert werden
         prozess?.terminate()
         bilder.beenden()
         try? FileManager.default.removeItem(at: arbeitsordner)
@@ -224,6 +251,9 @@ final class Ablage: ObservableObject {
     func verbindungGeaendert() {
         kochbuch?.id = nil
         for i in auftraege.indices { auftraege[i].kochbuch?.id = nil }
+        guard let adresse = Zugang.gemerkteAdresse, adresse != letzteAdresse else { return }
+        letzteAdresse = adresse
+        for auftrag in auftraege { erneutSenden(auftrag.id) }
     }
 
     private func ersetzen(_ alt: Kochbuch, durch neu: Kochbuch) {
@@ -231,63 +261,91 @@ final class Ablage: ObservableObject {
         for i in auftraege.indices where auftraege[i].kochbuch == alt { auftraege[i].kochbuch = neu }
     }
 
-    /// Aufträge mit Rezepten, nach Kochbuch getrennt. Jede Gruppe wird ein eigener Import.
-    private var gruppen: [(buch: Kochbuch?, auftraege: [Auftrag])] {
-        var gruppen: [(buch: Kochbuch?, auftraege: [Auftrag])] = []
-        for auftrag in auftraege where !auftrag.ergebnisse.isEmpty {
-            if let i = gruppen.firstIndex(where: { $0.buch == auftrag.kochbuch }) { gruppen[i].auftraege.append(auftrag) }
-            else { gruppen.append((auftrag.kochbuch, [auftrag])) }
-        }
-        return gruppen
-    }
-
     // MARK: Export
 
+    /// Sendet, was noch nicht in Tandoor ist, je Kochbuch in kleinen Paketen, und legt es dort ins Kochbuch.
     func senden() {
         guard !sendet else { return }
         guard let zugang = Zugang.laden() else {
             zugangOffen = true
             return
         }
+        let fertige = auftraege.filter { !$0.ergebnisse.isEmpty }
+        let offene = fertige.reduce(0) { $0 + $1.ergebnisse.filter(\.mussGesendetWerden).count }
+        guard offene > 0 || fertige.contains(where: { a in a.ergebnisse.contains { $0.mussEinsortiertWerden(in: a.kochbuch) } }) else {
+            meldung = "Alle Rezepte in der Liste sind schon in Tandoor. Hast du eins dort gelöscht, geht es mit Rechtsklick auf den Eintrag → „Noch einmal senden“."
+            return
+        }
+        var buecher: [Kochbuch?] = []
+        for auftrag in fertige where !buecher.contains(auftrag.kochbuch) { buecher.append(auftrag.kochbuch) }
         sendet = true
+        sendeStand = (0, offene)
         Task {
-            defer { sendet = false }
+            defer { sendet = false; sendeStand = nil }
             let tandoor = Tandoor(zugang)
-            var gesamt = Importergebnis()
-            do {
-                for gruppe in gruppen {
-                    let rezepte = gruppe.auftraege.flatMap(\.ergebnisse)
-                    let teil = try await tandoor.importieren(packen(rezepte), namen: rezepte.map(\.recipe.name))
-                    gesamt.neu += teil.neu
-                    gesamt.vorhanden += teil.vorhanden
-                    gesamt.protokoll += teil.protokoll
-                    if let fehler = teil.fehler { gesamt.fehler = [gesamt.fehler, fehler].compactMap { $0 }.joined(separator: "\n") }
-                    for auftrag in gruppe.auftraege {
-                        if let i = auftraege.firstIndex(where: { $0.id == auftrag.id }) { auftraege[i].gesendet = true }
-                    }
-                    if let buch = gruppe.buch, !teil.protokoll.isEmpty {
-                        let stand = await tandoor.einsortieren(teil.protokoll, in: buch)
-                        gesamt.kochbuecher.append(stand)
-                        ersetzen(buch, durch: stand.buch)
-                    }
+            var gesamt = Importergebnis(), davor = 0, abbruch: Error?
+            for buch in buecher where abbruch == nil {
+                let rezepte = auftraege.filter { $0.kochbuch == buch }.flatMap(\.ergebnisse).filter(\.mussGesendetWerden)
+                let teil = await Paketversand().senden(rezepte) { paket in
+                    try await tandoor.importieren(packen(paket), namen: paket.map(\.tandoorName))
+                } angekommen: { versand, anzahl in
+                    versandMerken(versand)
+                    sendeStand = (davor + anzahl, offene)
                 }
-            } catch {
+                davor += rezepte.count
+                gesamt.dazu(teil.ergebnis)
+                abbruch = teil.abbruch
+                if let buch, let stand = await einsortieren(in: buch, tandoor) { gesamt.kochbuecher.append(stand) }
+            }
+            if let abbruch {
                 // Erst melden, was schon angekommen ist
                 guard gesamt != Importergebnis() else {
-                    meldung = error.localizedDescription
+                    meldung = abbruch.localizedDescription
                     return
                 }
-                gesamt.fehler = [gesamt.fehler, error.localizedDescription].compactMap { $0 }.joined(separator: "\n")
+                gesamt.fehlerDazu("\(abbruch.localizedDescription)\nWas angekommen ist, steht in der Liste mit „In Tandoor“. „An Tandoor senden“ schickt nur noch den Rest.")
             }
             gesendet = gesamt
-            if gesamt.fehler == nil, gesamt.vorhanden.isEmpty, gesamt.kochbuecher.allSatisfy(\.geklappt) { ungesichert = false }
         }
+    }
+
+    private func versandMerken(_ versand: [UUID: Versand]) {
+        for a in auftraege.indices {
+            for e in auftraege[a].ergebnisse.indices {
+                if let neu = versand[auftraege[a].ergebnisse[e].id] { auftraege[a].ergebnisse[e].versand = neu }
+            }
+        }
+        listeSichern()      // sofort, damit nach einem Absturz nichts doppelt gesendet wird
+    }
+
+    /// Legt alle gesendeten Rezepte dieses Kochbuchs hinein, die dort noch fehlen. nil, wenn es nichts zu tun gibt.
+    private func einsortieren(in buch: Kochbuch, _ tandoor: Tandoor) async -> Einsortiert? {
+        let fehlend = auftraege.filter { $0.kochbuch == buch }.flatMap(\.ergebnisse)
+            .filter { $0.mussEinsortiertWerden(in: buch) }
+        guard !fehlend.isEmpty else { return nil }
+        let stand = await tandoor.einsortieren(fehlend.compactMap(\.versand).map { .init(id: $0.id, name: $0.name) }, in: buch)
+        ersetzen(buch, durch: stand.buch)
+        let ids = Set(fehlend.map(\.id))
+        for a in auftraege.indices {
+            for e in auftraege[a].ergebnisse.indices where ids.contains(auftraege[a].ergebnisse[e].id) {
+                if let name = auftraege[a].ergebnisse[e].versand?.name, stand.drin.contains(name) { auftraege[a].ergebnisse[e].versand?.buch = stand.buch }
+            }
+        }
+        return stand
+    }
+
+    /// Vergisst, dass die Rezepte schon in Tandoor sind, etwa weil sie dort gelöscht wurden.
+    func erneutSenden(_ id: UUID) {
+        guard let a = auftraege.firstIndex(where: { $0.id == id }) else { return }
+        for e in auftraege[a].ergebnisse.indices { auftraege[a].ergebnisse[e].versand = nil }
     }
 
     private func packen(_ ergebnisse: [Ergebnis]) async throws -> Data {
         let rezepte = ergebnisse.map(\.bereinigt)
+        try FileManager.default.createDirectory(at: arbeitsordner, withIntermediateDirectories: true)
         let entwurf = arbeitsordner.appendingPathComponent("export-\(UUID().uuidString).zip")
         _ = try await werkzeug(["--packen", entwurf.path], eingabe: JSONEncoder().encode(rezepte))
+        defer { try? FileManager.default.removeItem(at: entwurf) }
         return try Data(contentsOf: entwurf)
     }
 
@@ -307,7 +365,6 @@ final class Ablage: ObservableObject {
             }
             try await packen(rezepte).write(to: ziel, options: .atomic)
             gesichert = ziel
-            ungesichert = false
         } catch {
             meldung = "Das ZIP konnte nicht gespeichert werden: \(error.localizedDescription)"
         }

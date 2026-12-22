@@ -26,8 +26,6 @@ from pathlib import Path
 
 import pillow_heif
 import pypdfium2 as pdfium
-import Vision
-from Foundation import NSData
 from PIL import Image, ImageOps
 
 import bilder
@@ -38,6 +36,7 @@ pillow_heif.register_heif_opener()   # Fotos vom iPhone
 MIN_TEXT_CHARS = 80       # weniger Text auf einer Seite: Texterkennung auf das Seitenbild anwenden
 MAX_CONTEXT = 32768       # Obergrenze für das Kontextfenster des Modells
 MAX_ANSWER = 8192         # Platz für die Antwort
+MAX_PART = 12000          # so viele Zeichen liest das Modell höchstens auf einmal, längere Dokumente in Teilen
 
 INGREDIENT_LINE = re.compile(
     r"\s*[•*·-]?\s*(?:\d[\d.,/⁄\s]*[¼-¾⅐-⅞]?|[¼-¾⅐-⅞])(?:\s*[-–]\s*\d+)?\s*"
@@ -126,6 +125,10 @@ ROLES = [WHOLE_PIECE, "Hackfleisch", "Stücke in Soße oder Pfanne", "Würze ode
 
 class RezeptFehler(Exception):
     """Fehler, der dem Nutzer ohne Traceback gezeigt wird."""
+
+
+class ZuLang(RezeptFehler):
+    """Der Text oder die Antwort passt nicht in einen Durchgang."""
 
 
 # --- PDF lesen ---------------------------------------------------------------
@@ -271,6 +274,8 @@ def fix_fractions(text):
 
 def recognize(picture):
     """Texterkennung von macOS. Gibt Textkästen in Bildanteilen (0 bis 1) zurück."""
+    import Vision       # gibt es nur auf dem Mac, alles andere läuft auch ohne
+    from Foundation import NSData
     data = encode_jpeg(picture)
     request = Vision.VNRecognizeTextRequest.alloc().init()
     request.setRecognitionLanguages_(["de-DE", "en-US"])
@@ -383,8 +388,7 @@ def encode_jpeg(picture):
 def ask_model(prompt, schema, model, host):
     needed = len(prompt) // 3 + MAX_ANSWER
     if needed > MAX_CONTEXT:
-        raise RezeptFehler("Das ist zu viel für einen Durchgang. Bitte aufteilen, "
-                           "bei PDFs z. B. mit --seiten 1-8")
+        raise ZuLang("Auf einer Seite steht zu viel Text für einen Durchgang")
     request = urllib.request.Request(
         f"{host.rstrip('/')}/api/chat",
         data=json.dumps({
@@ -393,7 +397,7 @@ def ask_model(prompt, schema, model, host):
             "format": schema,
             "stream": False,
             "think": False,
-            "options": {"temperature": 0, "num_ctx": max(16384, needed), "num_predict": MAX_ANSWER},
+            "options": {"temperature": 0, "num_ctx": max(bilder.KONTEXT, needed), "num_predict": MAX_ANSWER},
         }).encode(),
         headers={"Content-Type": "application/json"},
     )
@@ -405,7 +409,7 @@ def ask_model(prompt, schema, model, host):
     except (urllib.error.URLError, TimeoutError) as e:
         raise RezeptFehler(f"Ollama ist unter {host} nicht erreichbar ({e}). Läuft die Ollama-App?")
     if answer.get("done_reason") == "length":
-        raise RezeptFehler("Die Antwort des Modells wurde abgeschnitten. Bitte aufteilen, bei PDFs mit --seiten.")
+        raise ZuLang("Die Antwort des Modells wurde abgeschnitten, weil auf einer Seite zu viel steht")
     try:
         content = json.loads(answer["message"]["content"])
         return {key: content[key] for key in schema["required"]}
@@ -415,6 +419,71 @@ def ask_model(prompt, schema, model, host):
 
 def read_recipes(text, model, host):
     return ask_model(f"{PROMPT}\nInhalt des Dokuments:\n\n{text}", SCHEMA, model, host)["rezepte"]
+
+
+def split_document(pages):
+    """Teilt [(Seitennummer, Text)] in Teile, die in einen Durchgang passen. Die letzte Seite eines Teils steht
+    auch am Anfang des nächsten, damit ein Rezept über den Umbruch hinweg in einem der beiden vollständig ist."""
+    parts, part = [], []
+    for page in pages:
+        if part and sum(len(text) for _, text in part) + len(page[1]) > MAX_PART:
+            parts.append(part)
+            part = part[-1:] if len(part) > 1 and len(part[-1][1]) + len(page[1]) <= MAX_PART else []
+        part = part + [page]
+    return parts + [part]
+
+
+def recipe_size(raw):
+    return sum(len(i["zeile"]) for i in raw["zutaten"]) + sum(len(s["anweisung"]) for s in raw["schritte"])
+
+
+def is_same_recipe(a, b):
+    """Dasselbe Rezept, in zwei Teilen gelesen? Von der doppelten Seite kommt es oft nur zur Hälfte."""
+    if not set(a["seiten"]) & set(b["seiten"]):
+        return False
+    small, big = sorted((a, b), key=recipe_size)
+    lines = [normalize(i["zeile"]) for i in small["zutaten"]] + [normalize(s["anweisung"]) for s in small["schritte"]]
+    lines = [line for line in lines if line]
+    text = normalize(" ".join([i["zeile"] for i in big["zutaten"]] + [s["anweisung"] for s in big["schritte"]]))
+    return bool(lines) and sum(line in text for line in lines) >= (0.3 if is_title(a["name"], b["name"]) else 0.7) * len(lines)
+
+
+def read_document(pages, model, host):
+    """Liest alle Rezepte eines Dokuments aus [(Seitennummer, Text)], lange Dokumente in Teilen.
+    Gibt (Rezepte, Hinweise zu nicht gelesenen Seiten) zurück."""
+    found, hints, errors = [], [], []
+    parts = split_document(pages)
+    while parts:
+        part = parts.pop(0)
+        try:
+            raws = read_recipes("\n\n".join(f"=== Seite {n} ===\n{text}" for n, text in part), model, host)
+        except ZuLang as e:
+            if len(part) > 1:       # kleiner versuchen, wieder mit einer gemeinsamen Seite
+                half = len(part) // 2
+                parts[:0] = [part[:half + 1], part[half:]] if len(part) > 2 else [part[:1], part[1:]]
+                continue
+            errors.append(e)
+        except RezeptFehler as e:
+            errors.append(e)
+        else:
+            for raw in raws:
+                if not raw["zutaten"] and not any(s["anweisung"].strip() for s in raw["schritte"]):
+                    continue
+                twin = next((k for k, other in enumerate(found) if is_same_recipe(raw, other)), None)
+                if twin is None:
+                    found.append(raw)
+                else:
+                    small, big = sorted((found[twin], raw), key=recipe_size)
+                    found[twin] = found[twin] if recipe_size(found[twin]) == recipe_size(raw) else big
+                    text = normalize(" ".join(s["anweisung"] for s in big["schritte"]))
+                    if any(normalize(s["anweisung"]) not in text for s in small["schritte"]):
+                        hints.append(f"„{clip(big['name'], 60)}“ wurde in zwei Teilen gelesen, bitte prüfen, ob die Zubereitung vollständig ist")
+            continue
+        first, last = part[0][0], part[-1][0]
+        hints.append(f"{f'Seite {first}' if first == last else f'Seiten {first} bis {last}'} nicht gelesen: {errors[-1]}")
+    if errors and not found:
+        raise errors[0]
+    return found, hints
 
 
 def classify(raw, meat, model, host):
@@ -657,39 +726,83 @@ def add_missed(raw, source):
     return added
 
 
+# --- Zutaten den Schritten zuordnen ---
+
+# Nur die Form der Zutat: "Zwiebelringe" und "Zwiebel", "Zitronensaft" und "Zitrone" meinen dasselbe
+FORMS = ("zehen", "zehe", "wurfel", "ringe", "streifen", "scheiben", "stucke", "saft", "schale", "abrieb", "blatter", "knolle")
+IRREGULAR = {"eier": "ei", "eiern": "ei"}
+
+
+def stem(word):
+    """Wortstamm zum Vergleichen: "Zwiebeln" -> "zwiebel", "Äpfel" -> "apfel", "pfeffern" und "Pfeffer" -> "pfeff"."""
+    word = "".join(c for c in unicodedata.normalize("NFKD", word.lower().replace("ß", "ss")) if not unicodedata.combining(c))
+    if word in IRREGULAR:
+        return IRREGULAR[word]
+    for form in FORMS:
+        if word.endswith(form) and len(word) - len(form) >= 4:
+            word = word.removesuffix(form)
+            break
+    for ending in ("ern", "en", "er", "es", "n", "e", "s"):
+        if word.endswith(ending) and len(word) - len(ending) >= 3:
+            return word.removesuffix(ending)
+    return word
+
+
+def stems(text, nouns=False):
+    found = re.findall(r"[^\W\d_]{2,}", unicodedata.normalize("NFC", text))
+    if nouns:       # "rote Linsen" steht im Text oft nur als "Linsen"
+        found = [w for w in found if w[0].isupper()] or found
+    return {stem(w) for w in found if w.lower() not in ("und", "oder", "von", "vom", "mit", "für", "die", "der", "das", "den")}
+
+
+def is_part(short, long):
+    """Steht im Schritt nur das Grundwort, "Mehl" statt "Weizenmehl"?"""
+    return short != long and (len(short) >= 4 or short == "ol") and long.endswith(short)
+
+
+def assign_steps(items, steps):
+    """Nummer des Schritts für jede Zutat: der erste, in dem sie vorkommt. Lässt sich weniger als die Hälfte zuordnen,
+    ist der Text dafür nicht geeignet und alle bleiben wie im Original zusammen am ersten Schritt."""
+    if len(steps) < 2 or not items:
+        return [0] * len(items)
+    found = [stems(f"{s['titel']} {s['anweisung']}") for s in steps]
+    titles = [stems(s["titel"], nouns=True) for s in steps]
+    # "Alle Zutaten verrühren". "Alle Zutaten für den Teig" gilt dagegen nur für einen Teil.
+    everything = next((k for k, s in enumerate(steps) if re.search(
+        r"(?i)\b(?:alle|sämtliche)\s+(?:übrigen\s+|restlichen\s+)?zutaten\b(?!\s+(?:für|des|der|vom)\b)", s["anweisung"])), None)
+    result = []
+    for item in items:
+        group = stems(item["gruppe"], nouns=True)
+        part = [k for k, title in enumerate(titles) if group and group & title]
+        if part:        # Gruppe "Für die Soße" und Schritt "Soße": bis zum nächsten Schritt mit Überschrift
+            end = next((k for k in range(part[0] + 1, len(steps)) if titles[k]), len(steps))
+            allowed = range(part[0], end)
+        else:
+            allowed = range(len(steps))
+        wanted = stems(item["name"], nouns=True)
+        exact = next((k for k in allowed if wanted & found[k]), None)
+        if exact is None:
+            exact = next((k for k in allowed if any(is_part(s, w) for w in wanted for s in found[k])), None)
+        if everything is not None and everything in allowed and (exact is None or everything < exact):
+            exact = everything
+        result.append(part[0] if exact is None and part else exact)
+    if sum(k is not None for k in result) * 2 < len(items):
+        return [0] * len(items)
+    for i, item in enumerate(items):
+        if result[i] is None:       # nirgends genannt: zum Rest der Gruppe, sonst an den Anfang
+            same = [k for k, other in zip(result, items) if k is not None and item["gruppe"].strip() and other["gruppe"] == item["gruppe"]]
+            result[i] = min(same, default=0)
+    return result
+
+
 def to_tandoor(raw):
-    ingredients, group = [], ""
-
-    def add(**fields):
-        ingredients.append({"food": None, "unit": None, "amount": 0, "note": "",
-                            "order": len(ingredients), "is_header": False, "no_amount": False, **fields})
-
-    for item in raw["zutaten"]:
-        name = clip(item["name"], 128)
-        if not name:
-            continue
-        if item["gruppe"].strip() != group:
-            group = item["gruppe"].strip()
-            if group:
-                add(note=clip(group, 256), is_header=True, no_amount=True)
-        amount, extra = parse_amount(item["menge"])
-        unit = clip(item["einheit"], 128)
-        add(food={"name": name, "plural_name": None, "ignore_shopping": False, "supermarket_category": None},
-            unit={"name": unit, "plural_name": None, "description": None} if unit else None,
-            amount=amount or 0,
-            note=clip(", ".join(x for x in (extra, item["notiz"].strip()) if x), 256),
-            no_amount=amount is None)
-
-    steps = [{"name": clip(s["titel"], 128), "instruction": s["anweisung"].strip(), "ingredients": [],
-              "time": 0, "order": 0, "show_as_header": bool(s["titel"].strip()), "show_ingredients_table": True}
-             for s in raw["schritte"] if s["anweisung"].strip()]
-    if not steps:
-        steps = [{"name": "", "instruction": "", "ingredients": [], "time": 0, "order": 0,
-                  "show_as_header": False, "show_ingredients_table": True}]
-    for order, step in enumerate(steps):
-        step["order"] = order
-    steps[0]["ingredients"] = ingredients   # Tandoor hängt Zutaten immer an einen Schritt
-
+    texts = [s for s in raw["schritte"] if s["anweisung"].strip()]
+    items = [item for item in raw["zutaten"] if clip(item["name"], 128)]
+    places = assign_steps(items, texts)
+    lists = [ingredient_list([item for item, place in zip(items, places) if place == k]) for k in range(max(1, len(texts)))]
+    steps = [{"name": clip(s["titel"], 128), "instruction": s["anweisung"].strip(), "ingredients": lists[order],
+              "time": 0, "order": order, "show_as_header": bool(s["titel"].strip()), "show_ingredients_table": True}
+             for order, s in enumerate(texts or [{"titel": "", "anweisung": ""}])]
     return {
         "name": clip(string.capwords(raw["name"]) if raw["name"].isupper() else raw["name"], 128)
                 or "Unbenanntes Rezept",
@@ -704,6 +817,30 @@ def to_tandoor(raw):
         "servings_text": clip(raw["portionen_einheit"], 32),
         "source_url": None,
     }
+
+
+def ingredient_list(items):
+    """Zutaten eines Schritts im Tandoor-Format, mit Zwischenüberschriften für die Gruppen."""
+    ingredients, group = [], ""
+
+    def add(**fields):
+        ingredients.append({"food": None, "unit": None, "amount": 0, "note": "",
+                            "order": len(ingredients), "is_header": False, "no_amount": False, **fields})
+
+    for item in items:
+        name = clip(item["name"], 128)
+        if item["gruppe"].strip() != group:
+            group = item["gruppe"].strip()
+            if group:
+                add(note=clip(group, 256), is_header=True, no_amount=True)
+        amount, extra = parse_amount(item["menge"])
+        unit = clip(item["einheit"], 128)
+        add(food={"name": name, "plural_name": None, "ignore_shopping": False, "supermarket_category": None},
+            unit={"name": unit, "plural_name": None, "description": None} if unit else None,
+            amount=amount or 0,
+            note=clip(", ".join(x for x in (extra, item["notiz"].strip()) if x), 256),
+            no_amount=amount is None)
+    return ingredients
 
 
 def is_printed_time(raw, source):
@@ -863,8 +1000,12 @@ def print_recipe(result):
     print(f"  Tags: {', '.join(k['name'] for k in recipe['keywords'])}")
     if result["tag_info"]:
         print(f"  {result['tag_info']}")
-    for ingredient in recipe["steps"][0]["ingredients"]:
-        print(format_ingredient(ingredient))
+    filled = [step for step in recipe["steps"] if step["ingredients"]]
+    for step in filled:
+        if len(filled) > 1:
+            print(f"  Zu Schritt {step['order'] + 1}{': ' + step['name'] if step['name'] else ''}")
+        for ingredient in step["ingredients"]:
+            print(format_ingredient(ingredient))
     for hint in result["hints"]:
         print(f"  ! {hint}")
 
@@ -928,9 +1069,7 @@ def process(paths, args):
     plain = "\n".join(texts)
     if len(plain) < MIN_TEXT_CHARS:
         raise RezeptFehler("Kein lesbarer Text gefunden")
-    marked = "\n\n".join(f"=== Seite {n} ===\n{text}" for n, text in zip(pages or range(1, len(texts) + 1), texts))
-    raws = read_recipes(marked, args.modell, args.ollama)
-    raws = [raw for raw in raws if raw["zutaten"] or any(s["anweisung"].strip() for s in raw["schritte"])]
+    raws, unread = read_document(list(zip(pages or range(1, len(texts) + 1), texts)), args.modell, args.ollama)
     if not raws:
         raise RezeptFehler("Kein Rezept gefunden")
     results = []
@@ -946,7 +1085,7 @@ def process(paths, args):
         recipe = to_tandoor(raw)
         tag_info, tag_hints = add_tags(recipe, raw, plain, len(raws) == 1, not missed, args)
         results.append({"recipe": recipe, "photo": photo, "photo_source": None, "hints": hints + tag_hints, "tag_info": tag_info})
-    results[-1]["hints"] += [f"möglicherweise übersehene Zutat: „{line}“" for line in missed]
+    results[-1]["hints"] += unread + [f"möglicherweise übersehene Zutat: „{line}“" for line in missed]
     return results
 
 
@@ -1001,7 +1140,7 @@ def main():
     parser.add_argument("--zusammen", action="store_true",
                         help="alle angegebenen Bilder gehören zusammen, z. B. Vorder- und Rückseite")
     parser.add_argument("-o", "--ausgabe", type=Path, default=Path("ausgabe"), help="Zielordner (Standard: ausgabe)")
-    parser.add_argument("--seiten", help="bei PDFs nur diese Seiten auswerten, z. B. 1-3,7")
+    parser.add_argument("--seiten", help="bei PDFs nur diese Seiten auswerten, z. B. 1-3,7 (ein ganzes Kochbuch dauert lange)")
     parser.add_argument("--modell", default="gemma4:e4b", help="Ollama-Modell (Standard: gemma4:e4b)")
     parser.add_argument("--ollama", default="http://localhost:11434", help="Adresse von Ollama")
     parser.add_argument("--ohne-netz", action="store_true",

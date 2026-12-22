@@ -1,43 +1,5 @@
 import SwiftUI
 
-/// Ein Tandoor-Kochbuch. Ohne id ist es nur ein Name: Gibt es das Buch in Tandoor nicht, entsteht es beim Senden.
-struct Kochbuch: Codable, Equatable {
-    var id: Int?
-    var name: String
-
-    init(id: Int? = nil, name: String) {
-        self.id = id
-        self.name = name
-    }
-
-    /// Aus einer Eingabe, so begrenzt, wie Tandoor den Namen annimmt.
-    init?(eingabe: String) {
-        let name = String(eingabe.split(whereSeparator: \.isWhitespace).joined(separator: " ").unicodeScalars.prefix(128))
-        guard !name.isEmpty else { return nil }
-        self.init(name: name)
-    }
-
-    func heisst(_ anderer: String) -> Bool { name.compare(anderer, options: .caseInsensitive) == .orderedSame }
-
-    /// Das Importformat kennt keine Kochbücher, im ZIP steht der Name deshalb als Schlagwort (höchstens 64 Zeichen).
-    var schlagwort: String {
-        let text = "Kochbuch: \(name)"
-        return text.unicodeScalars.count <= 64 ? text : String(text.unicodeScalars.prefix(63)) + "…"
-    }
-
-    // MARK: Auswahl merken
-
-    private static let schluessel = "kochbuch"
-
-    static var gemerkt: Kochbuch? {
-        UserDefaults.standard.data(forKey: schluessel).flatMap { try? JSONDecoder().decode(Kochbuch.self, from: $0) }
-    }
-
-    static func merken(_ buch: Kochbuch?) {
-        UserDefaults.standard.set(buch.flatMap { try? JSONEncoder().encode($0) }, forKey: schluessel)
-    }
-}
-
 /// Steht immer über der Liste, damit ein altes Kochbuch nicht unbemerkt stehen bleibt.
 struct KochbuchKnopf: View {
     @EnvironmentObject var ablage: Ablage
@@ -179,13 +141,5 @@ struct KochbuchAnsicht: View {
         if let alt = ablage.kochbuch, buch?.id == nil, buch?.name == alt.name { buch = alt }
         ablage.kochbuchWaehlen(buch, auchListe: auchListe)
         schliessen()
-    }
-}
-
-extension Kochbuch {
-    /// Sucht erst nach der id, dann nach dem Namen. So findet die App auch ein inzwischen umbenanntes Buch.
-    static func finden(_ buch: Kochbuch, in buecher: [Kochbuch]) -> Kochbuch? {
-        if let id = buch.id, let treffer = buecher.first(where: { $0.id == id }) { return treffer }
-        return buecher.first { $0.name == buch.name } ?? buecher.first { $0.heisst(buch.name) }
     }
 }

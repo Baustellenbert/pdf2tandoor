@@ -172,7 +172,7 @@ Das Skript liest drei Umgebungsvariablen. Du setzt sie vor den Befehl, ohne `exp
 Mehrere Variablen gehen zusammen, zum Beispiel `PYTHON=/usr/local/bin/python3.12 BAU="$HOME/Library/Caches/rezept2tandoor-bau" app/bauen.sh`.
 
 - **`PYTHON`**: Der Standardpfad gilt für Macs mit Apple-Chip. Auf einem Intel-Mac liegt Homebrew unter `/usr/local`, dort musst du den Pfad angeben. Das Skript-Kommentar nennt Python ab 3.10. Den Standard 3.12 habe ich geprüft, andere Versionen nicht.
-- **`BAU`**: Das Skript räumt den Ordner nicht auf. Der Standardordner bleibt also nach jedem Bau liegen. Legst du `BAU` selbst fest, wird die Python-Umgebung beim nächsten Bau wiederverwendet, wenn dort schon PyInstaller liegt. Das Skript prüft nicht, ob sich `requirements.txt` geändert hat. Änderst du die Datei, lösche den Ordner `BAU` vorher von Hand. Im Test sparte die Wiederverwendung etwa 8 Sekunden.
+- **`BAU`**: Das Skript räumt den Ordner nicht auf. Der Standardordner bleibt also nach jedem Bau liegen. Legst du `BAU` selbst fest, wird die Python-Umgebung beim nächsten Bau wiederverwendet, geänderte Versionen aus `requirements.txt` installiert das Skript dabei nach. Im Test sparte die Wiederverwendung etwa 8 Sekunden.
 - **`ZIEL`**: Das Skript löscht, was am Zielort liegt, bevor es die neue App dorthin schreibt, und fragt nicht nach. Das passiert erst in Schritt 4. Scheitert der Bau vorher, bleibt eine vorhandene App unangetastet. Zeige `ZIEL` deshalb nur dann auf einen Ort mit einer vorhandenen App, wenn du sie ersetzen willst.
 
 ## 7. Aktualisieren

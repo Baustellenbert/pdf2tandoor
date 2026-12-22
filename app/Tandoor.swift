@@ -76,33 +76,6 @@ struct Zugang: Equatable {
     }
 }
 
-struct TandoorFehler: LocalizedError {
-    let errorDescription: String?
-    init(_ text: String) { errorDescription = text }
-}
-
-struct Importergebnis: Equatable {
-    /// Ein Rezept aus dem Importprotokoll. Übersprungene stehen dort auch, ihre id gibt es danach aber nicht mehr.
-    struct Eintrag: Equatable, Decodable { var id: Int; var name: String }
-
-    var neu = 0
-    var vorhanden: [String] = []
-    var fehler: String?
-    var protokoll: [Eintrag] = []
-    var kochbuecher: [Einsortiert] = []
-}
-
-/// Was beim Einsortieren in ein Kochbuch herauskam.
-struct Einsortiert: Equatable {
-    var buch: Kochbuch
-    var angelegt = false
-    var dazu = 0
-    var schonDrin = 0
-    var offen: [String] = []
-    var fehler: String?
-    var geklappt: Bool { offen.isEmpty && fehler == nil }
-}
-
 /// Spricht mit Tandoors Schnittstelle. Das ZIP geht an denselben Import wie beim Hochladen im Browser.
 final class Tandoor: NSObject, URLSessionTaskDelegate {
     private let zugang: Zugang
@@ -147,33 +120,12 @@ final class Tandoor: NSObject, URLSessionTaskDelegate {
         while Date().timeIntervalSince(zuletzt) < 120 {
             if let (status, daten) = try? await anfrage("api/import-log/\(start.import_id)/"), status == 200,
                let protokoll = try? JSONDecoder().decode(Protokoll.self, from: daten) {
-                if !protokoll.running { return Self.auswerten(protokoll.msg, namen: namen) }
+                if !protokoll.running { return Importergebnis.auswerten(protokoll.msg, namen: namen) }
                 if protokoll.imported_recipes != stand { (zuletzt, stand) = (Date(), protokoll.imported_recipes) }
             }
             try await Task.sleep(for: .seconds(1))
         }
         throw TandoorFehler("Die Rezepte sind übertragen, aber Tandoor meldet nicht, dass der Import fertig ist. Bitte sieh dort nach, bevor du sie noch einmal sendest.")
-    }
-
-    /// Liest das Protokoll. Die Sätze darin sind je nach Spracheinstellung übersetzt, der Aufbau bleibt gleich:
-    /// je Rezept "12 - Name", Fehlerblöcke mit "ERROR", dann übersprungene Namen, am Ende die Zahl neuer Rezepte.
-    static func auswerten(_ text: String, namen: [String]) -> Importergebnis {
-        let zeilen = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        let neu = zeilen.last?.firstMatch(of: #/\d+/#).flatMap { Int($0.output) } ?? 0
-        var vorhanden: [String] = []
-        if neu < namen.count, let zeile = zeilen.dropLast().last, !zeile.hasPrefix("---"), zeile.firstMatch(of: #/^\d+ - /#) == nil {
-            vorhanden = namen.filter { zeile.contains($0) }
-        }
-        var fehler: String?
-        if let anfang = zeilen.firstIndex(where: { $0.hasPrefix("ERROR") }) {
-            fehler = zeilen[anfang...].dropLast(vorhanden.isEmpty ? 1 : 2).filter { !$0.hasPrefix("---") }.prefix(4).joined(separator: "\n")
-        }
-        let protokoll = zeilen.compactMap { zeile in
-            zeile.firstMatch(of: #/^(\d+) - (.+)$/#).flatMap { treffer in
-                Int(treffer.1).map { Importergebnis.Eintrag(id: $0, name: String(treffer.2)) }
-            }
-        }
-        return Importergebnis(neu: neu, vorhanden: vorhanden, fehler: fehler, protokoll: protokoll)
     }
 
     // MARK: Kochbücher
@@ -232,8 +184,10 @@ final class Tandoor: NSObject, URLSessionTaskDelegate {
                 let (status, _) = try await anfrage("api/recipe-book-entry/", json: ["book": id, "recipe": rezept.id])
                 if status == 201 {
                     stand.dazu += 1
+                    stand.drin.insert(rezept.name)
                 } else if status == 400, try await istDrin(rezept.id, buch: id) {
                     stand.schonDrin += 1    // Doppelte Einträge lehnt Tandoor ab
+                    stand.drin.insert(rezept.name)
                 } else {
                     stand.offen.append(rezept.name)
                     stand.fehler = "Tandoor nimmt nicht alle Einträge an (\(status))."
@@ -305,9 +259,9 @@ final class Tandoor: NSObject, URLSessionTaskDelegate {
         case 401, 403:
             throw TandoorFehler("Tandoor nimmt den Token nicht an. Er ist falsch, abgelaufen oder hat nicht den Scope „read write“.")
         case 413:
-            throw TandoorFehler("Der Webserver vor Tandoor lehnt die Datei als zu groß ab. Sende weniger Rezepte auf einmal.")
+            throw TandoorFehler("Der Webserver vor Tandoor lehnt die Datei als zu groß ab.", zuGross: true)
         case 429:
-            throw TandoorFehler("Tandoor nimmt gerade keine weiteren Importe an. Versuch es in einer Stunde noch einmal.")
+            throw TandoorFehler("Tandoor nimmt gerade keine weiteren Importe an. Versuch es in einer Stunde mit dem Rest noch einmal.")
         default: return (http.statusCode, daten)
         }
     }

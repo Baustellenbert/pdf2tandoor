@@ -9,6 +9,7 @@ dazu der allgemeine Programmname im User-Agent. Nie Rezepttext, Zutaten, Adresse
 """
 import base64
 import html
+import http.client
 import io
 import ipaddress
 import json
@@ -28,15 +29,19 @@ from PIL import Image, ImageFilter, ImageOps
 pillow_heif.register_heif_opener()
 
 PROGRAMM = "Rezept2Tandoor"
-VERSION = "1.3.1"
+VERSION = "1.4"
 REPO = "https://github.com/Baustellenbert/pdf2tandoor"
 USER_AGENT = f"{PROGRAMM}/{VERSION} (+{REPO})"
+
+# Kontextfenster für alle Aufrufe des Modells. Überall gleich, weil Ollama das Modell neu lädt, sobald es sich ändert.
+KONTEXT = 16384
 
 MAX_SEITE = 1600           # längste Seite des gespeicherten Bildes
 MIN_SEITE = 500            # kleinere Fotos aus dem Netz sind zu grob für die Rezeptkarte
 MAX_DOWNLOAD = 15_000_000  # Bytes
 MAX_PRUEFUNGEN = 8         # so viele Bilder aus dem Netz sieht sich das Modell je Rezept an
 MAX_BEGRIFFE = 3
+MAX_AUSFAELLE = 3          # so viele Bilder einer Quelle dürfen nicht laden, dann ist die nächste dran
 
 # Lizenzen, die Nutzung samt Namensnennung erlauben. Keine NC (nichtkommerziell) und keine ND (keine Bearbeitung).
 ERLAUBT = {"cc0", "pdm", "by", "by-sa"}
@@ -203,7 +208,7 @@ def ask_vision(prompt, pictures, schema, model, host):
             "format": schema,
             "stream": False,
             "think": False,
-            "options": {"temperature": 0, "num_ctx": 8192, "num_predict": 600},
+            "options": {"temperature": 0, "num_ctx": KONTEXT, "num_predict": 600},
         }).encode(),
         headers={"Content-Type": "application/json"},
     )
@@ -225,7 +230,7 @@ def ask_text(prompt, schema, model, host):
         f"{host.rstrip('/')}/api/chat",
         data=json.dumps({
             "model": model, "messages": [{"role": "user", "content": prompt}], "format": schema, "stream": False,
-            "think": False, "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 400},
+            "think": False, "options": {"temperature": 0, "num_ctx": KONTEXT, "num_predict": 400},
         }).encode(),
         headers={"Content-Type": "application/json"},
     )
@@ -464,7 +469,7 @@ def fetch(url, limit=2_000_000, tries=3, headers=None, post=None):
                 time.sleep(min(max(wait, 2), 60))
                 continue
             raise QuelleFehler(f"{host} antwortet mit {e.code}", e.code)
-        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
+        except (OSError, http.client.HTTPException) as e:       # auch mitten im Laden abgebrochen
             if attempt == tries - 1:
                 raise OhneNetz(str(getattr(e, "reason", e)))
             time.sleep(2)
@@ -674,11 +679,11 @@ def web_image(name, model, host, use_openverse=True, state=None, log=lambda text
     log(f"Suchbegriffe: {', '.join(terms)}")
     if not terms:
         return None, "Der Name sagt nicht, welches Gericht es ist."
-    best, checked, seen, errors = None, 0, set(), []
+    best, checked, seen, errors, offline, answered = None, 0, set(), [], None, False
     for source in ("commons", "openverse"):
         if source == "openverse" and (not use_openverse or state.get("openverse_aus") or best):
             continue
-        candidates = []
+        candidates, failed = [], 0
         for term in terms:
             try:
                 found = search_commons(term) if source == "commons" else search_openverse(term)
@@ -689,12 +694,18 @@ def web_image(name, model, host, use_openverse=True, state=None, log=lambda text
                 log(f"{source}: {e}")
                 errors.append(str(e))
                 continue
+            except OhneNetz as e:       # diese Quelle ist nicht erreichbar, die andere vielleicht schon
+                log(f"{source}: {e}")
+                errors.append(f"{source} ist nicht erreichbar ({e})")
+                offline = offline or e
+                break
+            answered = True
             for item in found:
                 if item["bild_url"] not in seen:
                     seen.add(item["bild_url"])
                     candidates.append(item)
         for candidate in candidates:
-            if checked >= MAX_PRUEFUNGEN:
+            if checked >= MAX_PRUEFUNGEN or failed >= MAX_AUSFAELLE:
                 break
             try:
                 data = fetch(candidate["bild_url"], MAX_DOWNLOAD)
@@ -702,6 +713,11 @@ def web_image(name, model, host, use_openverse=True, state=None, log=lambda text
                     picture = ImageOps.exif_transpose(source_image).convert("RGB")
             except (QuelleFehler, OSError, Image.DecompressionBombError) as e:
                 log(f"übersprungen: {candidate['titel']} ({e})")
+                continue
+            except OhneNetz as e:       # ein Bild lädt nicht, das nächste vielleicht schon
+                log(f"nicht geladen: {candidate['titel']} ({e})")
+                errors.append(f"Bild nicht geladen ({e})")
+                failed += 1
                 continue
             if min(picture.size) < 400:
                 continue
@@ -715,6 +731,8 @@ def web_image(name, model, host, use_openverse=True, state=None, log=lambda text
         if best:
             break
     if best is None:
+        if offline and not answered:
+            raise offline                       # keine Quelle hat geantwortet
         if errors and not checked:
             raise QuelleFehler(errors[0])       # nichts zu prüfen, weil die Quelle streikte: nicht als "kein Treffer" zählen
         return None, "Kein passendes freies Foto gefunden" if checked else "Keine Bilder zum Gericht gefunden"

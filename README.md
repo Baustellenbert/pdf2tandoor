@@ -37,11 +37,21 @@ Am besten baut man sie auf dem Mac, auf dem sie laufen soll: Auf einem Mac mit �
 ## Benutzung
 
 1. Stammen die Rezepte aus einem Kochbuch, oben links das Kochbuch wählen (siehe unten).
-2. PDFs oder Bilder ins Fenster ziehen. Bei mehreren Bildern fragt die App, ob sie zusammengehören.
+2. PDFs oder Bilder ins Fenster ziehen. Bei mehreren Bildern fragt die App, ob sie zusammengehören, bei PDFs mit mehr als 10 Seiten, welche Seiten sie lesen soll.
 3. Rezepte durchsehen, vor allem die mit dem orangen Dreieck. Alle Felder lassen sich ändern, auch die Tags. Über das Menü an jeder Zutat (…) kommt sie in einen anderen Schritt oder an eine andere Stelle.
-4. „An Tandoor senden“ importiert alle Rezepte direkt.
+4. „An Tandoor senden“ importiert alle Rezepte direkt, die noch nicht dort sind.
 
 Pro Rezept dauert es etwa 1 bis 2 Minuten. Die Bildersuche läuft danach im Hintergrund weiter.
+
+Die Liste bleibt nach dem Beenden erhalten, auch mit deinen Änderungen. Was noch nicht gelesen war, liest die App beim nächsten Start weiter. Beim Start verschwinden nur Einträge, die ganz in Tandoor angekommen sind. Die Daten liegen samt Kopien der Originale in `~/Library/Application Support/local.rezept2tandoor/liste/` und werden gelöscht, sobald du einen Eintrag entfernst.
+
+### Zutaten je Schritt
+
+Die App legt jede Zutat in den Schritt, in dem sie zuerst genannt wird. Tandoor zeigt sie dann direkt beim Schritt. Nirgends genannte Zutaten kommen zum Rest ihrer Gruppe („Für den Teig“) oder in den ersten Schritt. Findet die App weniger als die Hälfte der Zutaten im Text, bleiben alle zusammen im ersten Schritt. Umsortieren geht über das Menü (…), „Alle Zutaten in den ersten Schritt legen“ macht die Aufteilung rückgängig.
+
+### Lange PDFs
+
+Lange Dokumente liest die App in Teilen, die sich eine Seite teilen, damit ein Rezept über zwei Seiten vollständig bleibt. Lässt sich ein Teil nicht lesen, kommen die übrigen Rezepte trotzdem, und ein Hinweis nennt die fehlenden Seiten.
 
 ### Tags
 
@@ -69,7 +79,7 @@ Jedes Rezept soll ein Bild bekommen, damit man in Tandoor beim Stöbern etwas si
 
 Bei einem Bild aus dem Netz zeigt die App „Aus dem Netz“ mit Titel, Urheber, Lizenz und Link zur Quelle. Beim Senden steht diese Namensnennung zusätzlich am Ende der Beschreibung des Rezepts in Tandoor.
 
-**Was dabei nach außen geht:** die Suchbegriffe, also der Name des Gerichts, vom lokalen Modell ins Englische übersetzt und verallgemeinert, dazu wie bei jedem Webzugriff die IP-Adresse des Macs und der User-Agent `Rezept2Tandoor/1.3 (+https://github.com/Baustellenbert/pdf2tandoor)`. Die gewählten Bilder lädt die App von den Servern der Quelle (bei Openverse etwa Flickr). **Nie** gehen Rezepttext, Zutaten, die Tandoor-Adresse, der Token oder dein Name hinaus. Heißt ein Rezept „Omas Geburtstagskuchen von Anna“, steht das aber im Suchbegriff: Der Name des Gerichts ist ein Teil davon.
+**Was dabei nach außen geht:** die Suchbegriffe, also der Name des Gerichts, vom lokalen Modell ins Englische übersetzt und verallgemeinert, dazu wie bei jedem Webzugriff die IP-Adresse des Macs und der User-Agent `Rezept2Tandoor/1.4 (+https://github.com/Baustellenbert/pdf2tandoor)`. Die gewählten Bilder lädt die App von den Servern der Quelle (bei Openverse etwa Flickr). **Nie** gehen Rezepttext, Zutaten, die Tandoor-Adresse, der Token oder dein Name hinaus. Heißt ein Rezept „Omas Geburtstagskuchen von Anna“, steht das aber im Suchbegriff: Der Name des Gerichts ist ein Teil davon.
 
 Die Suche fragt die Quellen nacheinander mit Pausen und beachtet deren Grenzen (Wikimedia: User-Agent mit Kontakt, höchstens ein Zugriff gleichzeitig; Openverse ohne Konto: 100 Anfragen pro Minute und 1000 am Tag, bei einer Sperre ruht Openverse bis zum nächsten Start). Diese App nutzt die Openverse-API, wird von Openverse aber weder unterstützt noch zertifiziert.
 
@@ -109,8 +119,10 @@ Beim ersten Senden fragt die App nach Adresse und API-Token. Später geht das ü
 Den Token gibt es in Tandoor unter **Einstellungen → API → Neu**. Der Scope bleibt auf `read write`. Tandoor zeigt den Token nur direkt nach dem Anlegen.
 
 - Der Token liegt im Schlüsselbund von macOS und geht nur an die eingetragene Adresse.
+- Die App sendet in Paketen von höchstens 10 Rezepten oder etwa 10 MB. Lehnt der Webserver ein Paket als zu groß ab, versucht sie es mit kleineren.
+- Angekommene Rezepte stehen in der Liste mit „In Tandoor“ und werden nicht noch einmal gesendet. Bricht die Verbindung ab, schickt ein weiterer Klick nur den Rest. Änderungen nach dem Senden kommen nicht mehr in Tandoor an. Hast du ein Rezept dort gelöscht, hilft Rechtsklick → „Noch einmal senden“.
 - Rezepte, deren Namen es in Tandoor schon gibt, überspringt Tandoor. Die App nennt sie danach. Neue Tags kommen so also nicht an vorhandene Rezepte. Fehlende Bilder lassen sich dort nachholen (siehe Bilder).
-- Tandoor hängt jedem importierten Rezept ein Schlagwort wie „Import 1“ an.
+- Tandoor hängt jedem importierten Rezept ein Schlagwort wie „Import 1“ an, bei mehreren Paketen also mehrere.
 - Steht vor Tandoor eine eigene Anmeldeseite (z. B. Authelia), klappt das Senden nur, wenn `/api/` davon ausgenommen ist.
 
 ### Kochbuch wählen
@@ -131,7 +143,8 @@ Das ZIP-Format von Tandoor kennt keine Kochbücher. Die Rezepte bekommen darin s
 ## Grenzen
 
 - Verglichen wird mit dem erkannten Text. Verliest sich schon die Texterkennung, fällt das nicht immer auf. Bei Fotos deshalb kurz gegen das Original schauen.
-- Nach dem Lesen hängen alle Zutaten am ersten Schritt. Bei „2-3 EL“ steht die kleinere Zahl als Menge, die Spanne in der Notiz.
+- Die Zuordnung der Zutaten zu den Schritten vergleicht nur Wörter. Steht im Text „das Gemüse“ statt „Karotten“, landet die Zutat im ersten Schritt.
+- Bei „2-3 EL“ steht die kleinere Zahl als Menge, die Spanne in der Notiz.
 - „glutenfrei“ und „laktosefrei“ beruhen nur auf den Zutatennamen. Bei einer Allergie immer selbst prüfen, auch wegen Spuren in gekauften Produkten.
 - Die Küche schätzt das Sprachmodell, sie liegt manchmal daneben.
 - Die Tags entstehen beim Lesen. Wer danach in der App Zutaten ändert, sollte sie selbst anpassen.
@@ -154,7 +167,7 @@ Dasselbe ohne App, das Ergebnis landet als ZIP im Ordner `ausgabe`. Braucht Pyth
 | Option | Bedeutung |
 |---|---|
 | `--zusammen` | alle angegebenen Bilder gehören zu einem Rezept |
-| `--seiten 1-3,7` | bei PDFs nur diese Seiten, nötig bei langen PDFs wie Kochbüchern |
+| `--seiten 1-3,7` | bei PDFs nur diese Seiten, sinnvoll bei Kochbüchern, ein ganzes dauert Stunden |
 | `-o ORDNER` | Zielordner |
 | `--modell NAME` | anderes Ollama-Modell |
 | `--ollama URL` | Adresse von Ollama, Standard `http://localhost:11434` |
