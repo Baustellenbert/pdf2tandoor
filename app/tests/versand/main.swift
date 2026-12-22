@@ -1,6 +1,6 @@
 // Prüft das Senden in Paketen, das Importprotokoll, das Aufbewahren der Liste und die Seitenauswahl. Braucht kein Tandoor.
 // Ausführen (aus dem Ordner app):
-//   xcrun swiftc -swift-version 5 -o "$TMPDIR/versand-test" Modelle.swift Versand.swift Liste.swift tests/versand/main.swift
+//   xcrun swiftc -swift-version 5 -o "$TMPDIR/versand-test" Modelle.swift Versand.swift Liste.swift LMStudio.swift tests/versand/main.swift
 //   "$TMPDIR/versand-test"
 import Foundation
 
@@ -210,6 +210,31 @@ do {
     r.zutatenZusammenlegen()
     pruefe(r.steps[0].ingredients.map { $0.is_header ? "[\($0.note)]" : $0.nameText } == ["Salz", "Öl", "[Teig]", "Mehl", "Eier", "[Guss]", "Sahne"], "Zusammenlegen")
     pruefe(r.steps[1].ingredients.isEmpty && r.steps[0].ingredients.map(\.order) == Array(0..<7), "Zweiter Schritt leer, Nummern stimmen")
+}
+
+// 11. Modelle aus LM Studio
+do {
+    let json = """
+    {"models": [
+      {"type": "embedding", "key": "nomic", "loaded_instances": []},
+      {"type": "llm", "key": "google/gemma-4-e4b", "display_name": "Gemma 4 E4B", "max_context_length": 131072, "size_bytes": 5,
+       "capabilities": {"vision": true, "trained_for_tool_use": true, "reasoning": {"allowed_options": ["off", "on"], "default": "on"}},
+       "loaded_instances": [{"id": "google/gemma-4-e4b", "config": {"context_length": 8192}}]},
+      {"type": "llm", "key": "alt", "max_context_length": 4096, "loaded_instances": []},
+      {"type": "llm", "key": "b/text", "loaded_instances": []}]}
+    """
+    let m = try LMStudio.lesen(Data(json.utf8))
+    pruefe(m.map(\.schluessel) == ["alt", "b/text", "google/gemma-4-e4b"], "Nur Sprachmodelle, nach Namen: \(m.map(\.schluessel))")
+    pruefe(m[2].name == "Gemma 4 E4B" && m[2].siehtBilder && m[2].geladen && m[2].geeignet, "Gemma erkannt")
+    pruefe(!m[0].geeignet && m[1].geeignet && !m[1].siehtBilder, "Kontext und Bildverständnis")
+    do {
+        _ = try LMStudio.lesen(Data(#"{"error": "Unexpected endpoint"}"#.utf8))
+        pruefe(false, "Altes LM Studio erkannt")
+    } catch { pruefe(error is LMStudio.ZuAlt, "Altes LM Studio erkannt") }
+    for (eingabe, soll) in [("", "http://localhost:1234"), ("localhost:1234/v1/", "http://localhost:1234"), ("http://mac.local:1234/api/v1", "http://mac.local:1234"),
+                            ("ftp://x", nil)] as [(String, String?)] {
+        pruefe(LMStudio.adresse(aus: eingabe)?.absoluteString == soll, "Adresse „\(eingabe)“: \(String(describing: LMStudio.adresse(aus: eingabe)))")
+    }
 }
 
 if fehler == 0 {

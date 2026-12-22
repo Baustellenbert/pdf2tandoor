@@ -1,4 +1,4 @@
-"""Tests für die Zuordnung der Zutaten zu den Schritten und das Lesen langer Dokumente in Teilen, ohne Ollama."""
+"""Tests für die Zuordnung der Zutaten zu den Schritten und das Lesen langer Dokumente in Teilen, ohne LM Studio."""
 import sys
 import unittest
 from pathlib import Path

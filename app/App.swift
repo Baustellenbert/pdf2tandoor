@@ -65,7 +65,7 @@ struct Hauptfenster: View {
             }
             .navigationSplitViewColumnWidth(min: 220, ideal: 260)
             .safeAreaInset(edge: .top) { KochbuchKnopf() }
-            .safeAreaInset(edge: .bottom) { OllamaHinweis() }
+            .safeAreaInset(edge: .bottom) { ModellLeiste() }
         } detail: {
             if let i = ablage.auftraege.firstIndex(where: { $0.id == ablage.auswahl }) {
                 AuftragAnsicht(auftrag: $ablage.auftraege[i]).id(ablage.auftraege[i].id)
@@ -118,8 +118,11 @@ struct Hauptfenster: View {
         .fileImporter(isPresented: $oeffnen, allowedContentTypes: Ablage.typen, allowsMultipleSelection: true) {
             if case .success(let urls) = $0 { ablage.annehmen(urls) }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await ablage.modellPruefen() }       // in LM Studio kann ein Modell dazugekommen sein
+        }
         .task {
-            await ablage.ollamaPruefen()
+            await ablage.modellPruefen()
             ablage.fortsetzen()
         }
         .confirmationDialog("Gehören die \(ablage.bilderFrage?.count ?? 0) Bilder zu einem Rezept?",
@@ -260,24 +263,6 @@ struct SeitenAnsicht: View {
         }
         .padding(20)
         .frame(width: 440)
-    }
-}
-
-struct OllamaHinweis: View {
-    @EnvironmentObject var ablage: Ablage
-
-    var body: some View {
-        switch ablage.ollama {
-        case .aus:
-            VStack(alignment: .leading) {
-                Label("Ollama läuft nicht", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                Button("Ollama starten") { ablage.ollamaStarten() }
-            }.padding().frame(maxWidth: .infinity, alignment: .leading)
-        case .ohneModell:
-            Text("In Ollama fehlt das Modell. Im Terminal ausführen:\nollama pull \(Ablage.modell)")
-                .font(.callout).textSelection(.enabled).padding()
-        default: EmptyView()
-        }
     }
 }
 

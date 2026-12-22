@@ -26,15 +26,15 @@ import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_c
 from PIL import Image, ImageFilter, ImageOps
 
+import modell
+from modell import ModellFehler
+
 pillow_heif.register_heif_opener()
 
 PROGRAMM = "Rezept2Tandoor"
 VERSION = "1.4"
 REPO = "https://github.com/Baustellenbert/pdf2tandoor"
 USER_AGENT = f"{PROGRAMM}/{VERSION} (+{REPO})"
-
-# Kontextfenster für alle Aufrufe des Modells. Überall gleich, weil Ollama das Modell neu lädt, sobald es sich ändert.
-KONTEXT = 16384
 
 MAX_SEITE = 1600           # längste Seite des gespeicherten Bildes
 MIN_SEITE = 500            # kleinere Fotos aus dem Netz sind zu grob für die Rezeptkarte
@@ -57,10 +57,6 @@ class QuelleFehler(Exception):
     def __init__(self, text, code=0):
         super().__init__(text)
         self.code = code
-
-
-class ModellFehler(Exception):
-    """Ollama antwortet nicht oder nicht brauchbar."""
 
 
 # --- Foto in einer Vorlage finden ---------------------------------------------
@@ -200,50 +196,11 @@ def fill_holes(grid):
 def ask_vision(prompt, pictures, schema, model, host):
     """Fragt das Modell zu Bildern. Gibt die Antwort passend zum Schema zurück."""
     images = [base64.b64encode(encode_jpeg(shrink(p, 896), 85)).decode() for p in pictures]
-    request = urllib.request.Request(
-        f"{host.rstrip('/')}/api/chat",
-        data=json.dumps({
-            "model": model,
-            "messages": [{"role": "user", "content": prompt, "images": images}],
-            "format": schema,
-            "stream": False,
-            "think": False,
-            "options": {"temperature": 0, "num_ctx": KONTEXT, "num_predict": 600},
-        }).encode(),
-        headers={"Content-Type": "application/json"},
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=1800) as response:
-            answer = json.load(response)
-        content = json.loads(answer["message"]["content"])
-        return {key: content[key] for key in schema["required"]}
-    except urllib.error.HTTPError as e:
-        raise ModellFehler(f"Ollama meldet: {e.read().decode(errors='replace')[:200]}")
-    except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-        raise ModellFehler(f"Ollama ist unter {host} nicht erreichbar ({e})")
-    except (KeyError, TypeError, json.JSONDecodeError):
-        raise ModellFehler("Das Modell hat keine verwertbare Antwort geliefert.")
+    return modell.fragen(prompt, schema, model, host, images)
 
 
 def ask_text(prompt, schema, model, host):
-    request = urllib.request.Request(
-        f"{host.rstrip('/')}/api/chat",
-        data=json.dumps({
-            "model": model, "messages": [{"role": "user", "content": prompt}], "format": schema, "stream": False,
-            "think": False, "options": {"temperature": 0, "num_ctx": KONTEXT, "num_predict": 400},
-        }).encode(),
-        headers={"Content-Type": "application/json"},
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=1800) as response:
-            content = json.loads(json.load(response)["message"]["content"])
-        return {key: content[key] for key in schema["required"]}
-    except urllib.error.HTTPError as e:
-        raise ModellFehler(f"Ollama meldet: {e.read().decode(errors='replace')[:200]}")
-    except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-        raise ModellFehler(f"Ollama ist unter {host} nicht erreichbar ({e})")
-    except (KeyError, TypeError, json.JSONDecodeError):
-        raise ModellFehler("Das Modell hat keine verwertbare Antwort geliefert.")
+    return modell.fragen(prompt, schema, model, host, antwort_token=400)
 
 
 # --- Prüfen, ob ein Bild das Gericht zeigt ------------------------------------
@@ -399,7 +356,7 @@ def original_photo(pdf, paths, pages, name, model, host):
 
     Erst eingebettete Bilder eines PDFs, dann ein Ausschnitt der Seite: Das Modell zeigt, wo das Foto ist.
     Das Modell sieht jeden Kandidaten, damit weder ein Logo noch ein Finger noch ein anderes Gericht durchgeht.
-    Gelingt das Modell nicht (Ollama weg), gibt es kein Bild statt eines ungeprüften.
+    Gelingt das Modell nicht (LM Studio weg, oder es kann keine Bilder ansehen), gibt es kein Bild statt eines ungeprüften.
     """
     candidates = embedded_photos(pdf, pages) if pdf is not None else iter(())
     tried = 0
@@ -675,6 +632,8 @@ def web_image(name, model, host, use_openverse=True, state=None, log=lambda text
     state merkt sich über mehrere Rezepte, dass Openverse gebremst hat.
     """
     state = state if state is not None else {}
+    if not modell.kann_sehen(modell.bereit(model, host)["eintrag"]):
+        raise ModellFehler(f"Das Modell „{model}“ kann keine Bilder ansehen und Treffer deshalb nicht prüfen. Wähle eins mit Bildverständnis.")
     terms = search_terms(name, model, host)
     log(f"Suchbegriffe: {', '.join(terms)}")
     if not terms:
@@ -779,5 +738,5 @@ def run_batch(model, host, use_openverse, lines, out, verbose=False):
             answer["fehler"], answer["grund"] = "modell", str(e)
         except QuelleFehler as e:
             answer["fehler"], answer["grund"] = "quelle", str(e)
-        answer["anmeldung"] = _LOGIN["fehler"]
+        answer["anmeldung"], answer["geladen"] = _LOGIN["fehler"], modell.GELADEN
         print(json.dumps(answer), file=out, flush=True)

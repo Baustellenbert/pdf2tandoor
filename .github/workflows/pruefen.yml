@@ -4,6 +4,10 @@ on:
   push:
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -41,7 +45,7 @@ jobs:
         run: |
           xcrun swiftc -swift-version 5 -o "$RUNNER_TEMP/zutaten" Modelle.swift Versand.swift tests/zutaten/main.swift
           "$RUNNER_TEMP/zutaten"
-          xcrun swiftc -swift-version 5 -o "$RUNNER_TEMP/versand" Modelle.swift Versand.swift Liste.swift tests/versand/main.swift
+          xcrun swiftc -swift-version 5 -o "$RUNNER_TEMP/versand" Modelle.swift Versand.swift Liste.swift LMStudio.swift tests/versand/main.swift
           "$RUNNER_TEMP/versand"
       - name: App bauen
         run: PYTHON="$(which python)" BAU="$RUNNER_TEMP/bau" app/bauen.sh
@@ -56,9 +60,9 @@ jobs:
           text = "Linsensuppe\n\nZutaten\n200 g Linsen\n1 Zwiebel\n\nZubereitung\nDie Zwiebel anbraten, dann die Linsen kochen."
           ImageDraw.Draw(bild).multiline_text((60, 60), text, fill="black", font=schrift)
           bild.save("probe.png")'
-          # Ohne Ollama endet es nach der Texterkennung mit genau dieser Meldung
-          Rezept2Tandoor.app/Contents/Resources/werkzeug/rezept2tandoor --json probe.png | tee antwort.json || true
-          grep -q "Ollama ist unter" antwort.json
+          # Ohne LM Studio endet es nach der Texterkennung mit genau dieser Meldung
+          Rezept2Tandoor.app/Contents/Resources/werkzeug/rezept2tandoor --json --modell probe probe.png | tee antwort.json || true
+          grep -q "LM Studio ist unter" antwort.json
       - name: App starten
         run: |
           Rezept2Tandoor.app/Contents/MacOS/Rezept2Tandoor & app=$!

@@ -1,7 +1,6 @@
-"""Tests für die Bildersuche bei Netzfehlern und für das gleichbleibende Kontextfenster, ohne Netz und Ollama."""
+"""Tests für die Bildersuche bei Netzfehlern, ohne Netz und LM Studio."""
 import http.client
 import io
-import json
 import sys
 import unittest
 from pathlib import Path
@@ -11,7 +10,6 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import bilder as b  # noqa: E402
-import rezept2tandoor as r  # noqa: E402
 
 _buffer = io.BytesIO()
 Image.new("RGB", (800, 600), "red").save(_buffer, "JPEG")
@@ -32,7 +30,8 @@ class Netzfehler(unittest.TestCase):
                 raise b.OhneNetz("Zeitüberschreitung")
             return JPEG
 
-        with mock.patch.multiple(b, search_terms=lambda *a: ["soup", "Suppe"], search_commons=mock.Mock(side_effect=commons),
+        with mock.patch.object(b.modell, "bereit", return_value={"eintrag": {"capabilities": {"vision": True}}}), \
+                mock.patch.multiple(b, search_terms=lambda *a: ["soup", "Suppe"], search_commons=mock.Mock(side_effect=commons),
                                  search_openverse=mock.Mock(side_effect=openverse), fetch=fetch, judge_web=lambda *a: (True, 4, "Suppe")):
             return b.web_image("Suppe", "m", "h")
 
@@ -65,23 +64,6 @@ class Netzfehler(unittest.TestCase):
         with mock.patch.object(b, "check_address"), mock.patch.object(b.time, "sleep"), \
                 mock.patch.object(b._OPENER, "open", return_value=antwort), self.assertRaises(b.OhneNetz):
             b.fetch("https://example.org/x")
-
-
-class Kontextfenster(unittest.TestCase):
-    def test_immer_gleich(self):
-        """Ollama lädt das Modell bei jedem Wechsel von num_ctx neu."""
-        gesehen = []
-        schema = {"required": ["x"]}
-
-        def urlopen(request, timeout=0):
-            gesehen.append(json.loads(request.data)["options"]["num_ctx"])
-            return io.BytesIO(json.dumps({"message": {"content": '{"x": 1}'}}).encode())
-
-        with mock.patch.object(b.urllib.request, "urlopen", urlopen):
-            b.ask_text("p", schema, "m", "http://h")
-            b.ask_vision("p", [Image.new("RGB", (10, 10))], schema, "m", "http://h")
-            r.ask_model(r.PROMPT + "x" * r.MAX_PART, schema, "m", "http://h")
-        self.assertEqual(gesehen, [b.KONTEXT] * 3)
 
 
 if __name__ == "__main__":

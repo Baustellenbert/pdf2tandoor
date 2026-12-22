@@ -37,7 +37,7 @@ struct NachruestAnsicht: View {
             Toggle(isOn: $sucher.imNetz) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Bilder im Netz suchen")
-                    Text("Dafür geht nur der Name des Gerichts an Wikimedia Commons und Openverse. Das Modell prüft die Bilder auf deinem Mac.")
+                    Text("Dafür geht nur der Name des Gerichts an Wikimedia Commons und Openverse. Die Bilder prüft das Modell in LM Studio.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }

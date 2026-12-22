@@ -1,4 +1,4 @@
-"""Tests für die Nachbearbeitung der Zutaten. Brauchen weder Ollama noch Bilder.
+"""Tests für die Nachbearbeitung der Zutaten. Brauchen weder LM Studio noch Bilder.
 
 Aufruf im Projektordner: python -m unittest discover tests
 """

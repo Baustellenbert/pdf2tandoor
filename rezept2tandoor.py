@@ -2,7 +2,7 @@
 """Liest Rezepte aus PDFs und Bildern und schreibt sie als Importdatei für Tandoor.
 
 Das Lesen läuft lokal: Fotos und Scans liest die Texterkennung von macOS, ein Modell
-in Ollama ordnet den Text. Das Modell bekommt die Bilder nie zum Lesen, weil es bei
+in LM Studio ordnet den Text. Das Modell bekommt die Bilder nie zum Lesen, weil es bei
 Bildern ohne lesbaren Text Rezepte erfindet, sondern nur, um Fotos des Gerichts zu prüfen (bilder.py).
 Fehlt ein Foto, sucht bilder.py ein freies im Netz. Dabei geht nur der Gerichtsname hinaus. Tandoor (Importieren > App > Tandoor) erwartet
 ein ZIP, das pro Rezept ein weiteres ZIP mit recipe.json und optional einem Bild
@@ -19,8 +19,6 @@ import sys
 import time
 import traceback
 import unicodedata
-import urllib.error
-import urllib.request
 import zipfile
 from pathlib import Path
 
@@ -29,6 +27,7 @@ import pypdfium2 as pdfium
 from PIL import Image, ImageOps
 
 import bilder
+import modell
 import tags
 
 pillow_heif.register_heif_opener()   # Fotos vom iPhone
@@ -389,32 +388,12 @@ def ask_model(prompt, schema, model, host):
     needed = len(prompt) // 3 + MAX_ANSWER
     if needed > MAX_CONTEXT:
         raise ZuLang("Auf einer Seite steht zu viel Text für einen Durchgang")
-    request = urllib.request.Request(
-        f"{host.rstrip('/')}/api/chat",
-        data=json.dumps({
-            "model": model,
-            "messages": [{"role": "user", "content": prompt}],
-            "format": schema,
-            "stream": False,
-            "think": False,
-            "options": {"temperature": 0, "num_ctx": max(bilder.KONTEXT, needed), "num_predict": MAX_ANSWER},
-        }).encode(),
-        headers={"Content-Type": "application/json"},
-    )
     try:
-        with urllib.request.urlopen(request, timeout=1800) as response:
-            answer = json.load(response)
-    except urllib.error.HTTPError as e:
-        raise RezeptFehler(f"Ollama meldet: {e.read().decode(errors='replace')}")
-    except (urllib.error.URLError, TimeoutError) as e:
-        raise RezeptFehler(f"Ollama ist unter {host} nicht erreichbar ({e}). Läuft die Ollama-App?")
-    if answer.get("done_reason") == "length":
-        raise ZuLang("Die Antwort des Modells wurde abgeschnitten, weil auf einer Seite zu viel steht")
-    try:
-        content = json.loads(answer["message"]["content"])
-        return {key: content[key] for key in schema["required"]}
-    except (KeyError, TypeError, json.JSONDecodeError):
-        raise RezeptFehler("Das Modell hat keine verwertbare Antwort geliefert.")
+        return modell.fragen(prompt, schema, model, host, antwort_token=MAX_ANSWER, kontext=max(modell.KONTEXT, needed))
+    except modell.ZuLang as e:
+        raise ZuLang(str(e))
+    except modell.ModellFehler as e:
+        raise RezeptFehler(str(e))
 
 
 def read_recipes(text, model, host):
@@ -864,7 +843,7 @@ def add_tags(recipe, raw, source, single, complete, args):
     meat = list(dict.fromkeys(z.name for z in open_items)) if possible else []
     hints = []
     try:
-        answer = classify(raw, meat, args.modell, args.ollama)
+        answer = classify(raw, meat, args.modell, args.lmstudio)
     except RezeptFehler:        # deswegen soll das gelesene Rezept nicht verloren gehen
         answer, possible = {"gericht": "", "kueche": ""}, possible and not meat
         hints.append("Gericht und Küche ließen sich nicht bestimmen, Tags bitte ergänzen")
@@ -982,8 +961,8 @@ def search_missing(results, args):
     state = {}
     for result in (r for r in results if not r["photo"]):
         try:
-            photo, info = bilder.web_image(result["recipe"]["name"], args.modell, args.ollama, True, state)
-        except (bilder.OhneNetz, bilder.QuelleFehler, bilder.ModellFehler) as e:
+            photo, info = bilder.web_image(result["recipe"]["name"], args.modell, args.lmstudio, True, state)
+        except (bilder.OhneNetz, bilder.QuelleFehler, modell.ModellFehler) as e:
             result["hints"].append(f"Bild im Netz nicht gesucht: {e}")
             continue
         if photo:
@@ -1044,10 +1023,10 @@ def original_photo(pdf, paths, pages, raw, single, args):
     if pdf is not None:
         own = [p for p in raw["seiten"] if p in pages]
         own += [p for p in pages if p not in own] if single else []
-        return bilder.original_photo(pdf, [], own, raw["name"], args.modell, args.ollama) if own else None
+        return bilder.original_photo(pdf, [], own, raw["name"], args.modell, args.lmstudio) if own else None
     own = [paths[p - 1] for p in raw["seiten"] if 1 <= p <= len(paths)]
     own += [p for p in paths if p not in own] if single else []
-    return bilder.original_photo(None, own, [], raw["name"], args.modell, args.ollama) if own else None
+    return bilder.original_photo(None, own, [], raw["name"], args.modell, args.lmstudio) if own else None
 
 
 def process(paths, args):
@@ -1069,7 +1048,7 @@ def process(paths, args):
     plain = "\n".join(texts)
     if len(plain) < MIN_TEXT_CHARS:
         raise RezeptFehler("Kein lesbarer Text gefunden")
-    raws, unread = read_document(list(zip(pages or range(1, len(texts) + 1), texts)), args.modell, args.ollama)
+    raws, unread = read_document(list(zip(pages or range(1, len(texts) + 1), texts)), args.modell, args.lmstudio)
     if not raws:
         raise RezeptFehler("Kein Rezept gefunden")
     results = []
@@ -1100,7 +1079,7 @@ def run_for_app(jobs, args):
     except Exception as e:      # die App soll auch unerwartete Fehler anzeigen
         traceback.print_exc()
         answer = {"error": f"Unerwarteter Fehler: {type(e).__name__}: {e}"}
-    print(json.dumps(answer), flush=True)
+    print(json.dumps({**answer, "geladen": modell.GELADEN}), flush=True)
     return 1 if "error" in answer else 0
 
 
@@ -1141,8 +1120,9 @@ def main():
                         help="alle angegebenen Bilder gehören zusammen, z. B. Vorder- und Rückseite")
     parser.add_argument("-o", "--ausgabe", type=Path, default=Path("ausgabe"), help="Zielordner (Standard: ausgabe)")
     parser.add_argument("--seiten", help="bei PDFs nur diese Seiten auswerten, z. B. 1-3,7 (ein ganzes Kochbuch dauert lange)")
-    parser.add_argument("--modell", default="gemma4:e4b", help="Ollama-Modell (Standard: gemma4:e4b)")
-    parser.add_argument("--ollama", default="http://localhost:11434", help="Adresse von Ollama")
+    parser.add_argument("--modell", help="Modell in LM Studio (Standard: das gerade geladene)")
+    parser.add_argument("--modelle", action="store_true", help="zeigt die Modelle in LM Studio")
+    parser.add_argument("--lmstudio", default=modell.ADRESSE, metavar="URL", help=f"Adresse von LM Studio (Standard: {modell.ADRESSE})")
     parser.add_argument("--ohne-netz", action="store_true",
                         help="keine Bilder im Netz suchen (sonst geht der Name des Gerichts an Wikimedia Commons und Openverse)")
     parser.add_argument("--json", action="store_true", help=argparse.SUPPRESS)
@@ -1156,8 +1136,10 @@ def main():
     if args.openverse_pruefen:
         print(json.dumps(bilder.openverse_check()))
         return 0
+    if args.modelle:
+        return show_models(args.lmstudio)
     if args.bildsuche:
-        bilder.run_batch(args.modell, args.ollama, True, sys.stdin, sys.stdout, args.ausfuehrlich)
+        bilder.run_batch(args.modell, args.lmstudio, True, sys.stdin, sys.stdout, args.ausfuehrlich)
         return 0
     if not args.dateien:
         parser.error("Bitte mindestens eine Datei angeben")
@@ -1169,6 +1151,31 @@ def main():
     if args.json:
         return run_for_app(jobs, args)
 
+    try:
+        args.modell = args.modell or modell.aussuchen(args.lmstudio)
+    except modell.ModellFehler as e:
+        print(f"Fehler: {e}", file=sys.stderr)
+        return 1
+    try:
+        return run_in_terminal(jobs, args)
+    finally:
+        modell.aufraeumen(args.lmstudio)
+
+
+def show_models(host):
+    try:
+        found = modell.modelle(host)
+    except modell.ModellFehler as e:
+        print(f"Fehler: {e}", file=sys.stderr)
+        return 1
+    for entry in found:
+        notes = ["geladen"] * bool(entry.get("loaded_instances")) + ["mit Bildverständnis" if modell.kann_sehen(entry) else "nur Text"]
+        notes += [] if modell.geeignet(entry) else ["Kontextfenster zu klein"]
+        print(f"{entry['key']}  ({', '.join(notes)})")
+    return 0
+
+
+def run_in_terminal(jobs, args):
     results, failed = [], 0
     for paths in jobs:
         print(f"\n--- {' + '.join(p.name for p in paths)} wird gelesen ...", flush=True)

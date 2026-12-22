@@ -9,14 +9,25 @@ struct WerkzeugFehler: LocalizedError {
 
 @MainActor
 final class Ablage: ObservableObject {
-    enum OllamaStand { case unbekannt, bereit, aus, ohneModell }
+    enum ModellStand { case unbekannt, bereit, aus, zuAlt, ohneModell }
 
-    static let modell = "gemma4:e4b"
     static let typen: [UTType] = [.pdf, .jpeg, .png, .webP, .heic, .heif, .tiff]
 
     @Published var auftraege: [Auftrag] = []
     @Published var auswahl: UUID?
-    @Published var ollama = OllamaStand.unbekannt
+    @Published var modellStand = ModellStand.unbekannt
+    @Published var modelle: [SprachModell] = []
+    @Published var modell = UserDefaults.standard.string(forKey: "modell") ?? "" {
+        didSet {
+            guard modell != oldValue else { return }
+            UserDefaults.standard.set(modell, forKey: "modell")
+            bilder.modellGeaendert()
+            modellFreigeben()       // das alte belegt sonst weiter Speicher
+            if modellStand == .ohneModell, gewaehltesModell != nil { modellStand = .bereit }
+        }
+    }
+    @Published private(set) var lmStudioAdresse = UserDefaults.standard.url(forKey: "lmStudioAdresse") ?? URL(string: LMStudio.standard)!
+    private var geladen: Set<String> = []
     @Published var tagAuswahl: [TagGruppe] = []
     @Published var meldung: String?
     @Published var gesichert: URL?
@@ -157,14 +168,14 @@ final class Ablage: ObservableObject {
         laufend = auftrag.id
         auftraege[i].stand = .laeuft
         Task {
-            await ollamaPruefen()
+            await modellPruefen()
             let stand: Auftrag.Stand
             var ergebnisse: [Ergebnis] = []
             do {
-                if ollama == .aus { throw WerkzeugFehler(errorDescription: "Ollama läuft nicht. Bitte starten und erneut versuchen.") }
-                if ollama == .ohneModell { throw WerkzeugFehler(errorDescription: "In Ollama fehlt das Modell \(Self.modell).") }
-                let daten = try await werkzeug(["--json", "--zusammen", "--modell", Self.modell] + (auftrag.seiten.map { ["--seiten", $0] } ?? []) + auftrag.kopien.map(\.path))
+                if let modellFehlt { throw WerkzeugFehler(errorDescription: modellFehlt) }
+                let daten = try await werkzeug(["--json", "--zusammen"] + modellArgumente + (auftrag.seiten.map { ["--seiten", $0] } ?? []) + auftrag.kopien.map(\.path))
                 let antwort = try JSONDecoder().decode(Antwort.self, from: daten)
+                geladenMerken(antwort.geladen)
                 if let fehler = antwort.error { throw WerkzeugFehler(errorDescription: fehler) }
                 ergebnisse = antwort.results ?? []
                 tagAuswahl = antwort.vocabulary ?? tagAuswahl
@@ -209,34 +220,88 @@ final class Ablage: ObservableObject {
         beobachter = nil        // Das abgebrochene Lesen soll nicht als Fehler gesichert werden
         prozess?.terminate()
         bilder.beenden()
+        modellFreigeben()
         try? FileManager.default.removeItem(at: arbeitsordner)
     }
 
-    // MARK: Ollama
+    // MARK: LM Studio
 
-    func ollamaPruefen() async {
-        struct Liste: Decodable { struct Modell: Decodable { var name: String }; var models: [Modell] }
-        var anfrage = URLRequest(url: URL(string: "http://localhost:11434/api/tags")!)
-        anfrage.timeoutInterval = 5
-        guard let (daten, _) = try? await URLSession.shared.data(for: anfrage),
-              let liste = try? JSONDecoder().decode(Liste.self, from: daten) else {
-            ollama = .aus
-            return
+    var gewaehltesModell: SprachModell? { modelle.first { $0.schluessel == modell } }
+    /// Was im Weg steht, nil, wenn gelesen werden kann.
+    var modellFehlt: String? {
+        switch modellStand {
+        case .bereit: nil
+        case .aus, .unbekannt: "LM Studio antwortet nicht unter \(lmStudioAdresse.absoluteString). Bitte dort den Server starten und erneut versuchen."
+        case .zuAlt: "LM Studio ist zu alt. Die App braucht Version 0.4 oder neuer."
+        case .ohneModell: "Bitte links unten ein Modell wählen und erneut versuchen."
         }
-        ollama = liste.models.contains { $0.name == Self.modell } ? .bereit : .ohneModell
+    }
+    /// Was die Engine braucht, um dasselbe Modell zu fragen.
+    var modellArgumente: [String] { ["--modell", modell, "--lmstudio", lmStudioAdresse.absoluteString] }
+
+    func modellPruefen() async {
+        let adresse = lmStudioAdresse
+        do {
+            let gefunden = try await LMStudio.modelle(adresse)
+            guard adresse == lmStudioAdresse else { return }
+            modelle = gefunden
+            // Gibt es nur eins, muss niemand wählen
+            let passend = gefunden.filter(\.geeignet)
+            if modell.isEmpty, passend.count == 1 { modell = passend[0].schluessel }
+            modellStand = passend.contains { $0.schluessel == modell } ? .bereit : .ohneModell
+        } catch is LMStudio.ZuAlt {
+            modellStand = .zuAlt
+        } catch {
+            modellStand = .aus
+        }
     }
 
-    func ollamaStarten() {
-        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.electron.ollama") else {
-            meldung = "Die Ollama-App wurde nicht gefunden. Bitte starte Ollama selbst."
+    func lmStudioAdresseSetzen(_ eingabe: String) {
+        guard let adresse = LMStudio.adresse(aus: eingabe) else {
+            meldung = "Das ist keine Adresse. Üblich ist \(LMStudio.standard)."
+            return
+        }
+        modellFreigeben()
+        lmStudioAdresse = adresse
+        UserDefaults.standard.set(adresse, forKey: "lmStudioAdresse")
+        modelle = []
+        bilder.modellGeaendert()
+        Task { await modellPruefen() }
+    }
+
+    /// Die Engine lädt ein Modell nur, wenn es noch nicht geladen ist. Das merkt sich die App, um am Ende aufzuräumen.
+    func geladenMerken(_ instanzen: [String]?) { geladen.formUnion(instanzen ?? []) }
+
+    /// Nimmt aus dem Speicher, was die App geladen hat. In LM Studio selbst Geladenes bleibt.
+    private func modellFreigeben() {
+        guard !geladen.isEmpty else { return }
+        LMStudio.entladen(geladen, lmStudioAdresse)
+        geladen = []
+    }
+
+    func lmStudioStarten() {
+        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "ai.elementlabs.lmstudio") else {
+            meldung = "LM Studio wurde nicht gefunden. Du bekommst es auf lmstudio.ai."
             return
         }
         NSWorkspace.shared.openApplication(at: app, configuration: .init())
         Task {
-            for _ in 0..<15 where ollama != .bereit {
+            let befehl = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".lmstudio/bin/lms")
+            for versuch in 0..<30 {
                 try? await Task.sleep(for: .seconds(1))
-                await ollamaPruefen()
+                await modellPruefen()
+                if modellStand != .aus { return }
+                // Die App allein startet den Server nicht immer
+                if versuch % 10 == 4, FileManager.default.isExecutableFile(atPath: befehl.path) {
+                    let p = Process()
+                    p.executableURL = befehl
+                    p.arguments = ["server", "start"]
+                    p.standardOutput = FileHandle.nullDevice
+                    p.standardError = FileHandle.nullDevice
+                    try? p.run()
+                }
             }
+            meldung = "Der Server von LM Studio läuft noch nicht. Schalte ihn in LM Studio im Bereich „Developer“ ein."
         }
     }
 

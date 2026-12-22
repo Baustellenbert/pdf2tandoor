@@ -244,6 +244,7 @@ struct Antwort: Codable {
     var results: [Ergebnis]?
     var vocabulary: [TagGruppe]?
     var error: String?
+    var geladen: [String]?           // Modelle, die die Engine in LM Studio geladen hat
 }
 
 /// Ein Tandoor-Kochbuch. Ohne id ist es nur ein Name: Gibt es das Buch in Tandoor nicht, entsteht es beim Senden.
