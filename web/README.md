@@ -58,7 +58,7 @@ Ohne Portainer: `APP_PASSWORT=… docker compose up -d --build`.
 - **Ohne Rezept im Video:** Steht es nur in den Kommentaren oder hinter einem Link, findet die App nichts und sagt das.
 - Mengen aus gesprochenem Text immer kurz prüfen, Whisper verhört sich.
 - Steht eine Zutat nur im Fließtext („in etwas Kokosöl ausbacken“), fehlt sie manchmal in der Liste. Auch Arbeits- und Wartezeit schätzt das Modell gelegentlich falsch.
-- **Teststand:** Der ganze Weg ist mit einem nachgestellten Reel (deutsche Sprachausgabe, eingeblendeter Text) und Gemma 4 E4B geprüft, allerdings unter llama.cpp statt LM Studio. Ein echtes Video der Plattformen, die Suche nach dem Foto im Video, Android, iPhone und ein echtes Tandoor sind mit der Web-App noch nicht getestet.
+- **Teststand:** Geprüft auf einem Mac mit LM Studio und Gemma 4 12B: ein YouTube Short und ein TikTok mit Rezept, ein Instagram-Reel ohne Rezept (wird geladen und abgelehnt) und ein Foto. Zutaten und Mengen stimmten. Was im Video nur gezeigt und nicht gesagt oder geschrieben wird, fehlt in der Zubereitung. Android, iPhone, ein echtes Tandoor und der Container zusammen mit LM Studio sind noch nicht getestet.
 
 ## Entwickeln
 
