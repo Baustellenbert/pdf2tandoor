@@ -114,7 +114,8 @@ def laden(link, ordner, cookies=None, paket=None, max_minuten=MAX_MINUTEN):
     befehl = [sys.executable, "-m", "yt_dlp", "--ignore-config", "--no-playlist", "--playlist-items", "1", "--no-write-playlist-metafiles",
               "--no-progress", "--ignore-no-formats-error", "--match-filters", f"!is_live & duration<=?{max_minuten * 60}",
               "--max-filesize", f"{MAX_MEGABYTE}M", "-S", "res:720", "--socket-timeout", "30", "--retries", "3",
-              "--write-info-json", "--write-thumbnail", "--convert-thumbnails", "jpg", "-o", "video.%(ext)s", "-P", str(ordner)]
+              # Sonst übersetzt YouTube Titel und Beschreibung deutscher Videos ins Englische
+              "--extractor-args", "youtube:lang=de", "--write-info-json", "--write-thumbnail", "--convert-thumbnails", "jpg", "-o", "video.%(ext)s", "-P", str(ordner)]
     if cookies and cookies.exists():
         befehl += ["--cookies", str(cookies)]
     try:

@@ -319,6 +319,18 @@ class Lesen(Grundlage):
             self.warten()
 
 
+class Ton(unittest.TestCase):
+    def test_ton_eines_videos_laesst_sich_oeffnen(self):
+        """Ohne Whisper-Modell, aber mit dem Paket: Passt die Version von PyAV nicht, fiele der Ton sonst still aus."""
+        from faster_whisper.audio import decode_audio
+        with tempfile.TemporaryDirectory() as ordner:
+            video = f"{ordner}/video.mp4"
+            subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=2:size=320x240:rate=5", "-f", "lavfi", "-i",
+                            "sine=duration=2", "-pix_fmt", "yuv420p", video], check=True)
+            self.assertEqual(videos.spuren(video)[1:], (True, True))
+            self.assertAlmostEqual(len(decode_audio(video)) / 16000, 2, delta=0.2)
+
+
 class Herunterladen(unittest.TestCase):
     """yt-dlp selbst, gegen einen Ordner auf einem lokalen Server."""
 
