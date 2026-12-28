@@ -1,6 +1,16 @@
 # Rezept2Tandoor
 
-Mac-App, die Rezepte aus PDFs, Scans und Fotos liest und in das eigene [Tandoor](https://github.com/TandoorRecipes/recipes) importiert.
+Liest Rezepte aus PDFs, Scans, Fotos und kurzen Kochvideos und importiert sie in das eigene [Tandoor](https://github.com/TandoorRecipes/recipes). Es gibt zwei Fassungen, die dieselbe Engine nutzen:
+
+| | Mac-App | Web-App (PWA) |
+|---|---|---|
+| läuft | auf dem Mac | auf dem eigenen Server (Docker), bedient im Browser oder als App auf dem Handy |
+| PDFs, Scans, Fotos | ja | ja |
+| Reels, YouTube Shorts, TikToks per Link oder „Teilen“ | nein | ja |
+| Bilder für Rezepte nachrüsten, die schon in Tandoor sind | ja | nein |
+| Anleitung | diese Seite und [app/README.md](app/README.md) | [web/README.md](web/README.md) |
+
+**Der Rest dieser Seite beschreibt die Mac-App.** Tags, Zutaten je Schritt, die Bildersuche und die Grenzen beim Lesen gelten auch für die Web-App.
 
 Das Lesen läuft komplett auf dem eigenen Mac: Die Texterkennung von macOS liest die Seiten, ein lokales Sprachmodell in [LM Studio](https://lmstudio.ai) ordnet den Text. Danach vergleicht die App das Ergebnis mit dem erkannten Text und markiert, was man prüfen sollte.
 
@@ -167,7 +177,7 @@ Das ZIP-Format von Tandoor kennt keine Kochbücher. Die Rezepte bekommen darin s
 
 ## Terminal
 
-Dasselbe ohne App, das Ergebnis landet als ZIP im Ordner `ausgabe`. Braucht Python ab 3.9.
+Dasselbe ohne App, das Ergebnis landet als ZIP im Ordner `ausgabe`. Braucht Python ab 3.9. Außerhalb von macOS brauchen Fotos und Scans zusätzlich das Paket `rapidocr`.
 
 ```bash
 ./rezept2tandoor rezept.pdf foto.heic

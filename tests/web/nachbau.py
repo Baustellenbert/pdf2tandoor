@@ -1,0 +1,125 @@
+"""Nachgebautes LM Studio und Tandoor für die Tests der Web-App."""
+import io
+import json
+import threading
+import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+REZEPT = {"name": "Nudeln mit Tomaten", "beschreibung": "", "seiten": [], "portionen": 2, "portionen_einheit": "Portionen", "arbeitszeit_min": 0,
+          "wartezeit_min": 0, "zutaten": [
+              {"zeile": "250 g Nudeln", "gruppe": "", "menge": "250", "einheit": "g", "name": "Nudeln", "notiz": ""},
+              {"zeile": "3 EL Olivenöl", "gruppe": "", "menge": "3", "einheit": "EL", "name": "Olivenöl", "notiz": ""}],
+          "schritte": [{"titel": "", "anweisung": "Nudeln 10 Minuten kochen."}, {"titel": "", "anweisung": "Mit Olivenöl mischen."}]}
+
+
+def aus_schema(schema, prompt=""):
+    """Irgendeine Antwort, die zum Schema passt."""
+    if "enum" in schema:
+        return schema["enum"][0]
+    art = schema["type"]
+    if art == "object":
+        werte = {k: aus_schema(s, prompt) for k, s in schema["properties"].items()}
+        return werte
+    if art == "array":
+        teile = [aus_schema(schema["items"], prompt) for _ in range(schema.get("minItems", 0))]
+        for n, teil in enumerate(teile, 1):
+            if isinstance(teil, dict) and "nummer" in teil:
+                teil["nummer"] = n
+        return teile
+    return 4 if art == "integer" else "Nudeln"
+
+
+class _Basis(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def antworten(self, code, daten):
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(daten).encode())
+
+    def inhalt(self):
+        return self.rfile.read(int(self.headers.get("Content-Length") or 0))
+
+
+class _LMStudio(_Basis):
+    def do_GET(self):
+        self.antworten(200, {"models": [{"type": "llm", "key": "probe", "max_context_length": 32768, "capabilities": {"vision": True},
+                                         "loaded_instances": [{"id": "probe", "config": {"context_length": 32768}}]}]})
+
+    def do_POST(self):
+        daten = json.loads(self.inhalt())
+        frage = daten["messages"][0]["content"]
+        text = frage if isinstance(frage, str) else frage[0]["text"]
+        self.server.fragen.append(text)
+        schema = daten["response_format"]["json_schema"]["schema"]
+        antwort = {"rezepte": self.server.rezepte} if "rezepte" in schema["properties"] else aus_schema(schema, text)
+        self.antworten(200, {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(antwort)}}]})
+
+
+class _Tandoor(_Basis):
+    def do_GET(self):
+        s = self.server
+        if self.headers.get("Authorization") != "Bearer token":
+            return self.antworten(401, {})
+        if self.path.startswith("/api/import-log/"):
+            return self.antworten(200, {"running": False, "msg": s.protokoll, "imported_recipes": len(s.rezepte)})
+        if self.path.startswith("/api/user-preference/"):
+            return self.antworten(200, [{"user": {"id": 1}}])
+        if self.path.startswith("/api/recipe-book/"):
+            return self.antworten(200, {"next": None, "results": [{"id": i, "name": n, "created_by": {"id": 1}} for i, n in s.buecher.items()]})
+        if self.path.startswith("/api/recipe-book-entry/"):
+            return self.antworten(200, {"count": 1})
+        if self.path.startswith("/api/recipe/flat/"):
+            return self.antworten(200, [{"id": i, "name": r["name"]} for i, r in s.rezepte.items()])
+        self.antworten(404, {})
+
+    def do_POST(self):
+        s, daten = self.server, self.inhalt()
+        if self.headers.get("Authorization") != "Bearer token":
+            return self.antworten(401, {})
+        if self.path == "/api/import/":
+            if len(daten) > s.grenze:
+                return self.antworten(413, {})
+            anfang = daten.index(b"PK\x03\x04")
+            zeilen, vorhanden, neu = [], [], 0
+            with zipfile.ZipFile(io.BytesIO(daten[anfang:daten.rindex(b"\r\n--")])) as aussen:
+                for name in aussen.namelist():
+                    with zipfile.ZipFile(io.BytesIO(aussen.read(name))) as innen:
+                        rezept = json.loads(innen.read("recipe.json"))
+                        rezept["mit_bild"] = "image.jpg" in innen.namelist()
+                    nummer = s.naechste = s.naechste + 1
+                    zeilen.append(f"{nummer} - {rezept['name']}")
+                    if any(r["name"] == rezept["name"] for r in s.rezepte.values()):
+                        vorhanden.append(rezept["name"])
+                    else:
+                        s.rezepte[nummer] = rezept
+                        neu += 1
+            s.importe += 1
+            s.protokoll = "\n".join(zeilen + ([f"Übersprungen, schon vorhanden: {', '.join(vorhanden)}"] if vorhanden else []) + [f"{neu} Rezepte importiert"])
+            return self.antworten(200, {"import_id": s.importe})
+        werte = json.loads(daten)
+        if self.path == "/api/recipe-book/":
+            nummer = len(s.buecher) + 1
+            s.buecher[nummer] = werte["name"]
+            return self.antworten(201, {"id": nummer, "name": werte["name"]})
+        s.eintraege.append((werte["book"], werte["recipe"]))
+        self.antworten(201, {})
+
+
+def _starten(art, **felder):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), art)
+    for name, wert in felder.items():
+        setattr(server, name, wert)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    server.adresse = f"http://127.0.0.1:{server.server_port}"
+    return server
+
+
+def lmstudio():
+    return _starten(_LMStudio, fragen=[], rezepte=[REZEPT])
+
+
+def tandoor():
+    return _starten(_Tandoor, rezepte={}, buecher={}, eintraege=[], protokoll="", importe=0, naechste=0, grenze=10**9)

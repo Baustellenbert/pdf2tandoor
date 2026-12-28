@@ -1,0 +1,26 @@
+# Portainer: Stack vom Typ „Repository“, Branch main. Anleitung: web/README.md
+services:
+  rezept2tandoor:
+    build: .
+    image: rezept2tandoor-web:lokal
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8095}:8000"
+    environment:
+      APP_PASSWORT: ${APP_PASSWORT:?Bitte APP_PASSWORT setzen}
+      LMSTUDIO_URL: ${LMSTUDIO_URL:-http://host.docker.internal:1234}
+      LM_API_TOKEN: ${LM_API_TOKEN:-}
+      TANDOOR_URL: ${TANDOOR_URL:-}
+      TANDOOR_TOKEN: ${TANDOOR_TOKEN:-}
+      WHISPER_MODELL: ${WHISPER_MODELL:-small}
+      VIDEO_MAX_MINUTEN: ${VIDEO_MAX_MINUTEN:-20}
+      YTDLP_AKTUALISIEREN: ${YTDLP_AKTUALISIEREN:-1}
+      OPENVERSE_CLIENT_ID: ${OPENVERSE_CLIENT_ID:-}
+      OPENVERSE_CLIENT_SECRET: ${OPENVERSE_CLIENT_SECRET:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - daten:/daten
+
+volumes:
+  daten:
