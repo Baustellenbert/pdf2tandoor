@@ -57,6 +57,8 @@ Ohne Portainer: `APP_PASSWORT=… docker compose up -d --build`.
 - **Sprache:** Rezepte bleiben in der Sprache des Videos. Tags und Zuordnung der Zutaten sind auf Deutsch ausgelegt.
 - **Ohne Rezept im Video:** Steht es nur in den Kommentaren oder hinter einem Link, findet die App nichts und sagt das.
 - Mengen aus gesprochenem Text immer kurz prüfen, Whisper verhört sich.
+- Steht eine Zutat nur im Fließtext („in etwas Kokosöl ausbacken“), fehlt sie manchmal in der Liste. Auch Arbeits- und Wartezeit schätzt das Modell gelegentlich falsch.
+- **Teststand:** Der ganze Weg ist mit einem nachgestellten Reel (deutsche Sprachausgabe, eingeblendeter Text) und Gemma 4 E4B geprüft, allerdings unter llama.cpp statt LM Studio. Ein echtes Video der Plattformen, die Suche nach dem Foto im Video, Android, iPhone und ein echtes Tandoor sind mit der Web-App noch nicht getestet.
 
 ## Entwickeln
 
