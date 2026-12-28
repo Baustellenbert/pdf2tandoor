@@ -1,0 +1,16 @@
+# Für die Web-App (Docker). Die Pakete der Engine stehen in ../requirements.txt.
+-r ../requirements.txt
+fastapi==0.170.1
+uvicorn==0.58.0
+python-multipart==0.0.37
+itsdangerous==2.2.0
+httpx==0.29.0
+# Texterkennung ohne macOS, das Modell steckt im Paket
+rapidocr==3.10.1
+onnxruntime==1.32.0
+# Videos: laden, Ton mitschreiben. yt-dlp hält die App selbst aktuell (siehe videos.py), deno braucht es für YouTube
+yt-dlp[default,curl-cffi]==2026.12.12
+deno==2.9.10
+faster-whisper==1.2.1
+# Ab 18 kann faster-whisper 1.2.1 keinen Ton mehr öffnen
+av==17.1.0

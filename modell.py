@@ -117,6 +117,8 @@ def entladen(ident, host):
     _anfrage(host, "/api/v1/models/unload", {"instance_id": ident}, timeout=60)
     if ident in GELADEN:
         GELADEN.remove(ident)
+    for schluessel in [k for k, stand in _BEREIT.items() if stand["id"] == ident]:      # sonst gilt es weiter als geladen
+        del _BEREIT[schluessel]
 
 
 def aufraeumen(host):
