@@ -115,7 +115,7 @@ let naechsterBlick, letzterStand;
 function liste() {
   kopfzeile("Rezepte");
   letzterStand = null;
-  const link = h("input", { type: "url", inputMode: "url", placeholder: "Link zu Reel, Short oder TikTok", "aria-label": "Link zum Video", autocomplete: "off" });
+  const link = h("input", { type: "url", inputMode: "url", placeholder: "Link zu Reel, Short, TikTok oder Rezeptseite", "aria-label": "Link zum Rezept", autocomplete: "off" });
   const eintraege = h("div", { id: "eintraege" });
   const fuss = h("div", { id: "fuss" });
   inhalt.replaceChildren(
@@ -180,7 +180,7 @@ async function listeLaden() {
   naechsterBlick = setTimeout(listeLaden, pause);
 }
 
-const leer = () => h("p", { className: "leer" }, "Noch keine Rezepte. Füge oben einen Link ein, fotografiere eine Kochbuchseite oder teile ein Video mit dieser App.");
+const leer = () => h("p", { className: "leer" }, "Noch keine Rezepte. Füge oben einen Link ein, fotografiere eine Kochbuchseite oder teile ein Video oder eine Rezeptseite mit dieser App.");
 
 function auftragsKarte(a) {
   if (a.stand === "fertig") return h("section", { className: "karte liste" }, a.rezepte.map((r) => rezeptZeile(a, r)));
@@ -358,7 +358,7 @@ async function rezeptAnsicht(auftrag, kennung) {
       h("div", { className: "vier" }, zahlfeld("servings", "Portionen", 1), h("label", {}, "Einheit", textfeld(r, "servings_text", "Einheit der Portionen", { placeholder: "Portionen" })),
         zahlfeld("working_time", "Arbeit (min)", 0), zahlfeld("waiting_time", "Warten (min)", 0)),
       h("label", {}, "Kochbuch", h("input", { value: stand.kochbuch ?? "", placeholder: KEIN_BUCH, oninput: (e) => { stand.kochbuch = e.target.value.trim() || null; geaendert(); } })),
-      stand.link && h("p", {}, h("a", { href: stand.link, target: "_blank", rel: "noreferrer" }, "Video ansehen"))),
+      stand.link && h("p", {}, h("a", { href: stand.link, target: "_blank", rel: "noreferrer" }, "Original ansehen"))),
     schritte,
     h("section", { className: "karte" }, h("h2", {}, "Schlagwörter"), tagfeld, tagNeu, h("datalist", { id: "vokabular" }, Object.values(stand.tags).flat().map((t) => h("option", { value: t }))),
       stand.tag_info && h("p", { className: "leise" }, stand.tag_info)),

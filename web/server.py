@@ -21,14 +21,17 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
+import ausgabe
 import bilder
+import links
 import modell
-import rezept2tandoor as r
 import tags
 import videos
+from vorlagen import IMAGE_TYPES
 from web.arbeiter import Arbeiter
 from web.speicher import Speicher
 from web.tandoor import Tandoor, TandoorFehler, pakete
+from zutaten import clip
 
 STATISCH = Path(__file__).parent / "static"
 KEKS = "rezept2tandoor"
@@ -204,16 +207,16 @@ def erstellen(konfig, arbeiten=True):
 
     @teilen.post("/links")
     def link_annehmen(eingabe: GeteilterText):
-        link = videos.link_finden(eingabe.text)
+        link = links.finden(eingabe.text)
         if not link:
-            raise HTTPException(422, "Darin steckt kein Link zu Instagram, YouTube, TikTok oder Facebook")
+            raise HTTPException(422, "Darin steckt kein Link zu einem Video oder einer Rezeptseite")
         vorhanden = speicher.mit_link(link)
         if vorhanden:
             if vorhanden["stand"] == "fehler":
                 nochmal(vorhanden["id"])
-                return {"id": vorhanden["id"], "meldung": "Das Video wird noch einmal gelesen"}
-            return {"id": vorhanden["id"], "meldung": "Das Video ist schon in der Liste"}
-        kennung = speicher.anlegen(f"Video von {videos.plattform(link.split('/')[2])}", link=link, optionen=optionen())
+                return {"id": vorhanden["id"], "meldung": "Der Link wird noch einmal gelesen"}
+            return {"id": vorhanden["id"], "meldung": "Das Rezept ist schon in der Liste"}
+        kennung = speicher.anlegen(links.quelle(link), link=link, optionen=optionen())
         arbeiter.wecken()
         return {"id": kennung, "meldung": "Das Rezept wird gelesen"}
 
@@ -223,7 +226,7 @@ def erstellen(konfig, arbeiten=True):
         if not 1 <= len(dateien) <= MAX_DATEIEN:
             raise HTTPException(422, f"Höchstens {MAX_DATEIEN} Dateien auf einmal")
         endungen = [Path(d.filename or "").suffix.lower() for d in dateien]
-        falsch = [d.filename for d, e in zip(dateien, endungen) if e != ".pdf" and e not in r.IMAGE_TYPES]
+        falsch = [d.filename for d, e in zip(dateien, endungen) if e != ".pdf" and e not in IMAGE_TYPES]
         if falsch:
             raise HTTPException(422, f"„{falsch[0]}“ ist weder PDF noch Bild")
         fotos = [i for i, e in enumerate(endungen) if e != ".pdf"]
@@ -244,7 +247,7 @@ def erstellen(konfig, arbeiten=True):
                 namen = [f"{n:02}{endungen[i]}" for n, i in enumerate(gruppe, 1)]
                 for i, name in zip(gruppe, namen):
                     (Path(zwischen) / str(i)).rename(speicher.pfad(kennung) / name)
-                titel = r.clip(" + ".join(dateien[i].filename for i in gruppe), 200)
+                titel = clip(" + ".join(dateien[i].filename for i in gruppe), 200)
                 pdf_seiten = seiten.strip() if endungen[gruppe[0]] == ".pdf" else ""
                 kennungen.append(speicher.anlegen(titel, dateien=namen, optionen=optionen(seiten=pdf_seiten or None), kennung=kennung))
         arbeiter.wecken()
@@ -258,7 +261,7 @@ def erstellen(konfig, arbeiten=True):
         return bool(versand) and (versand["neu"] or versand["name"] == tandoor_name(eintrag))
 
     def tandoor_name(eintrag):
-        return r.clip(eintrag["recipe"]["name"], 128) or "Unbenanntes Rezept"
+        return clip(eintrag["recipe"]["name"], 128) or "Unbenanntes Rezept"
 
     def kurz(auftrag):
         return {k: auftrag[k] for k in ("id", "erstellt", "titel", "link", "stand", "meldung")} | {"rezepte": [
@@ -346,9 +349,9 @@ def erstellen(konfig, arbeiten=True):
 
     def packen(auswahl):
         ergebnisse = [{**copy.deepcopy(e), "photo": speicher.bild(a, e["id"]).read_bytes() if e["bild"] > 0 else None} for a, e in auswahl]
-        r.limit_edits(ergebnisse)
+        ausgabe.limit_edits(ergebnisse)
         with tempfile.TemporaryDirectory(dir=konfig.daten) as ordner:
-            r.write_zip(ergebnisse, Path(ordner) / "rezepte.zip")
+            ausgabe.write_zip(ergebnisse, Path(ordner) / "rezepte.zip")
             return (Path(ordner) / "rezepte.zip").read_bytes(), [e["recipe"]["name"] for e in ergebnisse]
 
     def paket_senden(tandoor, paket):
@@ -470,7 +473,7 @@ def erstellen(konfig, arbeiten=True):
     async def geteilt(request: Request):
         """Nur für den Fall, dass der Service Worker (static/sw.js) nicht läuft, der das Teilen sonst übernimmt."""
         formular = await request.form()
-        link = videos.link_finden(" ".join(str(formular.get(k) or "") for k in ("url", "text", "title")))
+        link = links.finden(" ".join(str(formular.get(k) or "") for k in ("url", "text", "title")))
         return RedirectResponse(str(request.url.replace(path="/", query="").include_query_params(geteilt=link or "")), 303)
 
     @app.middleware("http")

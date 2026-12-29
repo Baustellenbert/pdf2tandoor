@@ -44,32 +44,6 @@ xcode-select --install
 
 Es öffnet sich ein Fenster, das die Installation anbietet. Danach den Befehl `xcode-select -p` noch einmal ausführen.
 
-### Homebrew
-
-Prüfen:
-
-```bash
-brew --version
-```
-
-Eine Zeile mit `Homebrew` und einer Versionsnummer heißt: vorhanden. Fehlt es, findest du den Installationsbefehl auf [brew.sh](https://brew.sh). Auf einem Mac mit Apple-Chip landet Homebrew unter `/opt/homebrew`, auf einem Intel-Mac unter `/usr/local`.
-
-### Python 3.12
-
-Prüfen:
-
-```bash
-/opt/homebrew/bin/python3.12 --version
-```
-
-Erwartet wird `Python 3.12.…`. Fehlt es, installieren:
-
-```bash
-brew install python@3.12
-```
-
-Auf einem Intel-Mac liegt Python unter `/usr/local/bin/python3.12`. Siehe dazu [Einstellungen des Skripts](#6-einstellungen-des-skripts).
-
 ### LM Studio und ein Modell
 
 LM Studio ist das Programm, das das Sprachmodell ausführt. Die App spricht mit ihm über `http://localhost:1234`, das Modell läuft also auf deinem Mac.
@@ -106,15 +80,15 @@ Das Skript läuft in vier Schritten:
 
 | Schritt | Was passiert |
 |---|---|
-| `1/4 Werkzeug verpacken` | Legt im Ordner `BAU` (standardmäßig ein neuer temporärer Ordner) eine eigene Python-Umgebung an, installiert `requirements.txt` und PyInstaller und packt `rezept2tandoor.py` damit in ein Programm. Dafür lädt es Pakete aus dem Internet. Die Pip-Ausgaben sind unterdrückt, bei diesem Schritt bleibt es deshalb länger still. |
+| `1/4 Engine mit eigenem Python zusammenstellen` | Holt mit [uv](https://docs.astral.sh/uv/) ein eigenständiges Python 3.12 in den Ordner `BAU` (standardmäßig ein neuer temporärer Ordner) und installiert dort `requirements-links.txt`. An dem Python auf deinem Mac ändert sich nichts. Alles kommt aus dem Internet, bei diesem Schritt bleibt es deshalb länger still. |
 | `2/4 Symbol zeichnen` | Zeichnet das App-Symbol mit `symbol.swift` und erzeugt daraus `AppIcon.icns`. |
 | `3/4 App kompilieren` | Übersetzt die Swift-Dateien in `app/` mit `swiftc`. Ziel ist macOS 14.0. |
-| `4/4 Zusammensetzen` | Baut das App-Paket `Rezept2Tandoor.app`, legt das Werkzeug unter `Contents/Resources/werkzeug` ab und signiert die App ad hoc. Diese Signatur gilt nur auf diesem Mac, es gibt kein Entwicklerzertifikat. |
+| `4/4 Zusammensetzen` | Baut das App-Paket `Rezept2Tandoor.app`, legt Python und Engine unter `Contents/Resources` ab und signiert die App ad hoc. Diese Signatur gilt nur auf diesem Mac, es gibt kein Entwicklerzertifikat. |
 
 Am Ende erscheint diese Ausgabe:
 
 ```
-1/4 Werkzeug verpacken
+1/4 Engine mit eigenem Python zusammenstellen
 2/4 Symbol zeichnen
 3/4 App kompilieren
 4/4 Zusammensetzen
@@ -146,18 +120,14 @@ Wie du die App benutzt, steht im [README im Hauptordner](../README.md#benutzung)
 
 ## 6. Einstellungen des Skripts
 
-Das Skript liest drei Umgebungsvariablen. Du setzt sie vor den Befehl, ohne `export`:
+Das Skript liest zwei Umgebungsvariablen. Du setzt sie vor den Befehl, ohne `export`:
 
 | Variable | Standard | Wofür | Beispiel |
 |---|---|---|---|
-| `PYTHON` | `/opt/homebrew/bin/python3.12` | Python, mit dem die Werkzeug-Umgebung angelegt wird | `PYTHON=/usr/local/bin/python3.12 app/bauen.sh` |
-| `BAU` | ein neuer temporärer Ordner | Zwischenstand des Baus, also die Python-Umgebung und Zwischenprodukte | `BAU="$HOME/Library/Caches/rezept2tandoor-bau" app/bauen.sh` |
+| `BAU` | ein neuer temporärer Ordner | Zwischenstand des Baus, also Python, heruntergeladene Pakete und Zwischenprodukte | `BAU="$HOME/Library/Caches/rezept2tandoor-bau" app/bauen.sh` |
 | `ZIEL` | `../Rezept2Tandoor.app`, also `~/pdf2tandoor/Rezept2Tandoor.app` | Ort, an dem die fertige App landet | `ZIEL="$HOME/Desktop/Rezept2Tandoor.app" app/bauen.sh` |
 
-Mehrere Variablen gehen zusammen, zum Beispiel `PYTHON=/usr/local/bin/python3.12 BAU="$HOME/Library/Caches/rezept2tandoor-bau" app/bauen.sh`.
-
-- **`PYTHON`**: Der Standardpfad gilt für Macs mit Apple-Chip. Auf einem Intel-Mac liegt Homebrew unter `/usr/local`, dort musst du den Pfad angeben. Das Skript-Kommentar nennt Python ab 3.10. Den Standard 3.12 habe ich geprüft, andere Versionen nicht.
-- **`BAU`**: Das Skript räumt den Ordner nicht auf. Der Standardordner bleibt also nach jedem Bau liegen. Legst du `BAU` selbst fest, wird die Python-Umgebung beim nächsten Bau wiederverwendet, geänderte Versionen aus `requirements.txt` installiert das Skript dabei nach. Im Test sparte die Wiederverwendung etwa 8 Sekunden.
+- **`BAU`**: Das Skript räumt den Ordner nicht auf. Der Standardordner bleibt also nach jedem Bau liegen. Legst du `BAU` selbst fest, muss der nächste Bau die Pakete nicht noch einmal laden.
 - **`ZIEL`**: Das Skript löscht, was am Zielort liegt, bevor es die neue App dorthin schreibt, und fragt nicht nach. Das passiert erst in Schritt 4. Scheitert der Bau vorher, bleibt eine vorhandene App unangetastet. Zeige `ZIEL` deshalb nur dann auf einen Ort mit einer vorhandenen App, wenn du sie ersetzen willst.
 
 ## 7. Aktualisieren
@@ -184,9 +154,6 @@ Nach einem Update fragt macOS eventuell nach dem Zugriff auf den Schlüsselbund.
 ## 8. Fehlerhilfe
 
 Diese Fälle habe ich aus dem Skript belegt oder selbst nachgestellt.
-
-**`…/python3.12: No such file or directory` bei `1/4`**
-Python 3.12 liegt nicht am Standardpfad. Installiere es mit `brew install python@3.12` oder gib den Pfad an, etwa `PYTHON=/usr/local/bin/python3.12 app/bauen.sh`. Dazu gehört `PYTHON` in [Einstellungen des Skripts](#6-einstellungen-des-skripts). Den Fall habe ich mit einem falschen Pfad nachgestellt.
 
 **Eine Meldung von `xcrun` bei `2/4` oder davor**
 Die Command Line Tools fehlen oder sind nicht erreichbar. Installiere sie mit `xcode-select --install` und starte den Bau neu. Ich habe das mit einem ungültigen `DEVELOPER_DIR` nachgestellt, nicht auf einem Mac ohne Tools. Die genaue Meldung dort kann anders aussehen.

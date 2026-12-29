@@ -3,6 +3,7 @@
 Läuft als Docker-Container auf dem eigenen Server, wird im Browser bedient und lässt sich auf dem Handy als App installieren. Sie liest:
 
 - **Videos** von Instagram (Reels), YouTube (Shorts und normale Videos), TikTok und Facebook: Link einfügen oder aus der App heraus teilen, der Rest geht von selbst
+- **Rezeptseiten** im Netz, ebenfalls per Link
 - **Fotos und PDFs**, auch direkt mit der Handykamera
 
 Die gelesenen Rezepte kann man durchsehen, ändern und an Tandoor senden.
@@ -11,11 +12,12 @@ Die gelesenen Rezepte kann man durchsehen, ändern und an Tandoor senden.
 
 1. Sie lädt das Video mit [yt-dlp](https://github.com/yt-dlp/yt-dlp) auf den Server.
 2. Sie sammelt den Text: die Beschreibung, das Gesprochene ([Whisper](https://github.com/SYSTRAN/faster-whisper), auf dem Server) und eingeblendeten Text (Texterkennung auf Einzelbildern, auf dem Server).
-3. Das Modell in LM Studio macht daraus ein Rezept.
-4. Sie vergleicht Zutaten und Mengen mit dem Text und nennt, was darin nicht vorkommt.
-5. Versteht das Modell Bilder, sucht es im Video ein Foto des fertigen Gerichts. Danach wird das Video gelöscht.
+3. Versteht das Modell Bilder, sieht es sich Einzelbilder an, damit auch Handgriffe in der Zubereitung stehen, die nur gezeigt werden.
+4. Das Modell in LM Studio macht daraus ein Rezept. Steht in der Beschreibung ein Link zum Rezept, nimmt die App das Rezept von dort.
+5. Sie vergleicht Zutaten und Mengen mit dem Text und nennt, was darin nicht vorkommt.
+6. Versteht das Modell Bilder, sucht es im Video ein Foto des fertigen Gerichts. Danach wird das Video gelöscht.
 
-Nach außen geht nur der Abruf des Videos bei der Plattform. Der Link steht später in Tandoor als Quelle.
+Nach außen geht nur der Abruf des Videos bei der Plattform und gegebenenfalls der verlinkten Rezeptseite. Der Link steht später in Tandoor als Quelle.
 
 ## Installation mit Portainer
 
@@ -55,7 +57,7 @@ Ohne Portainer: `APP_PASSWORT=… docker compose up -d --build`.
 - **Instagram verlangt eine Anmeldung?** Dann in den Einstellungen eine `cookies.txt` aus einem angemeldeten Browser hinterlegen. Sie enthält deine Anmeldung und bleibt auf dem Server. Besser ist ein Zweitkonto, weil Plattformen Konten wegen automatischer Abrufe sperren können.
 - **Ein Video lässt sich plötzlich nicht mehr laden?** Die Plattformen ändern sich oft. yt-dlp aktualisiert sich höchstens einmal am Tag, oft hilft es, einen Tag zu warten.
 - **Sprache:** Rezepte bleiben in der Sprache des Videos. Tags und Zuordnung der Zutaten sind auf Deutsch ausgelegt.
-- **Ohne Rezept im Video:** Steht es nur in den Kommentaren oder hinter einem Link, findet die App nichts und sagt das.
+- **Ohne Rezept im Video:** Steht es nur in den Kommentaren oder hinter einer Anmeldung, findet die App nichts und sagt das.
 - Mengen aus gesprochenem Text immer kurz prüfen, Whisper verhört sich.
 - Steht eine Zutat nur im Fließtext („in etwas Kokosöl ausbacken“), fehlt sie manchmal in der Liste. Auch Arbeits- und Wartezeit schätzt das Modell gelegentlich falsch.
 - **Teststand:** Geprüft auf einem Mac mit LM Studio und Gemma 4 12B: ein YouTube Short und ein TikTok mit Rezept, ein Instagram-Reel ohne Rezept (wird geladen und abgelehnt) und ein Foto. Zutaten und Mengen stimmten. Was im Video nur gezeigt und nicht gesagt oder geschrieben wird, fehlt in der Zubereitung. Android, iPhone, ein echtes Tandoor und der Container zusammen mit LM Studio sind noch nicht getestet.
@@ -63,7 +65,7 @@ Ohne Portainer: `APP_PASSWORT=… docker compose up -d --build`.
 ## Entwickeln
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -r web/requirements.txt    # Python ab 3.11, dazu ffmpeg
+python3 -m venv .venv && .venv/bin/pip install -r web/requirements.txt    # Python ab 3.11
 APP_PASSWORT=test DATEN=/tmp/rezepte .venv/bin/uvicorn --factory web.server:aus_umgebung --port 8095
 .venv/bin/python -m unittest discover tests
 .venv/bin/python -m unittest discover tests/web

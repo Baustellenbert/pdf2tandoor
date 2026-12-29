@@ -81,6 +81,7 @@ struct Rezept: Codable, Equatable {
     var `internal`: Bool
     var servings: Int
     var servings_text: String
+    var source_url: String?     // bei Rezepten aus Links
 
     /// So heißt in tags.py der Tag, zu dem die Engine einen Schritt mit Ersatz für das Fleisch anhängt.
     static let vorschlag = "vegetarisch möglich"

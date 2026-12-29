@@ -1,9 +1,12 @@
-"""Nachgebautes LM Studio und Tandoor für die Tests der Web-App."""
+"""Nachgebautes LM Studio und Tandoor für die Tests der Web-App, dazu kleine Videos."""
 import io
 import json
 import threading
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import av
+import numpy
 
 REZEPT = {"name": "Nudeln mit Tomaten", "beschreibung": "", "seiten": [], "portionen": 2, "portionen_einheit": "Portionen", "arbeitszeit_min": 0,
           "wartezeit_min": 0, "zutaten": [
@@ -123,3 +126,21 @@ def lmstudio():
 
 def tandoor():
     return _starten(_Tandoor, rezepte={}, buecher={}, eintraege=[], protokoll="", importe=0, naechste=0, grenze=10**9)
+
+
+def video(pfad, bilder, ton=True, sekunden=2):
+    """Schreibt ein echtes Video, in dem jedes Bild (Pillow) so viele Sekunden zu sehen ist, auf Wunsch mit einem Pfeifton."""
+    with av.open(str(pfad), "w") as datei:
+        spur = datei.add_stream("h264", rate=5)
+        spur.width, spur.height, spur.pix_fmt = *bilder[0].size, "yuv420p"
+        tonspur = datei.add_stream("aac", rate=16000, layout="mono") if ton else None
+        for bild in bilder:
+            for _ in range(5 * sekunden):
+                datei.mux(spur.encode(av.VideoFrame.from_image(bild)))
+        datei.mux(spur.encode())
+        if ton:
+            welle = numpy.sin(numpy.arange(16000 * sekunden * len(bilder)) * 0.2).astype("float32")[None] * 0.3
+            rahmen = av.AudioFrame.from_ndarray(welle, format="fltp", layout="mono")
+            rahmen.sample_rate = 16000
+            datei.mux(tonspur.encode(rahmen))
+            datei.mux(tonspur.encode())

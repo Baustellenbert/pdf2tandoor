@@ -86,7 +86,8 @@ def _ist_lesefehler(alt, neu):
     # "Te1ig" ist ein verlesenes Wort, "180" oder "125g" eine Zahl
     if not a or not b or a == b or a[0].isdigit() or any(c.isdigit() for c in b) or re.search(BRUCH, alt + neu):
         return False
-    if a.startswith(b) and len(a) - len(b) <= 2:      # "Äpfeln" ist gebeugt, nicht verlesen
+    # "Äpfeln" und "Äpfel", "Zwiebel" und "Zwiebeln" sind gebeugt, nicht verlesen
+    if a.startswith(b) and len(a) - len(b) <= 2 or b.startswith(a) and b[len(a):] in ("n", "en", "e", "s"):
         return False
     if len(a) >= 3 and b.startswith(a) and len(b) - len(a) >= 3:      # verdecktes Wortende: "Van" -> "Vanillezucker"
         return True

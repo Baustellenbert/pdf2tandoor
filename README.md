@@ -1,12 +1,13 @@
 # Rezept2Tandoor
 
-Liest Rezepte aus PDFs, Scans, Fotos und kurzen Kochvideos und importiert sie in das eigene [Tandoor](https://github.com/TandoorRecipes/recipes). Es gibt zwei Fassungen, die dieselbe Engine nutzen:
+Liest Rezepte aus PDFs, Scans, Fotos, kurzen Kochvideos und Rezeptseiten im Netz und importiert sie in das eigene [Tandoor](https://github.com/TandoorRecipes/recipes). Es gibt zwei Fassungen, die dieselbe Engine nutzen:
 
 | | Mac-App | Web-App (PWA) |
 |---|---|---|
 | läuft | auf dem Mac | auf dem eigenen Server (Docker), bedient im Browser oder als App auf dem Handy |
 | PDFs, Scans, Fotos | ja | ja |
-| Reels, YouTube Shorts, TikToks per Link oder „Teilen“ | nein | ja |
+| Reels, YouTube Shorts, TikToks und Rezeptseiten per Link | ja, auch über das Menü „Dienste“ | ja, auch über „Teilen“ auf dem Handy |
+| Gesprochenes in Videos | großes Whisper-Modell (genauer) | kleines Whisper-Modell (schont den Server) |
 | Bilder für Rezepte nachrüsten, die schon in Tandoor sind | ja | nein |
 | Anleitung | diese Seite und [app/README.md](app/README.md) | [web/README.md](web/README.md) |
 
@@ -14,7 +15,7 @@ Liest Rezepte aus PDFs, Scans, Fotos und kurzen Kochvideos und importiert sie in
 
 Das Lesen läuft komplett auf dem eigenen Mac: Die Texterkennung von macOS liest die Seiten, ein lokales Sprachmodell in [LM Studio](https://lmstudio.ai) ordnet den Text. Danach vergleicht die App das Ergebnis mit dem erkannten Text und markiert, was man prüfen sollte.
 
-Nur für die **Bildersuche** geht etwas ins Netz, und nur der Name des Gerichts (siehe [Bilder](#bilder)). Sie lässt sich ausschalten. Alles andere bleibt auf dem Mac, bis man Rezepte an das eigene Tandoor sendet.
+Ins Netz geht die App nur für die **Bildersuche**, und zwar mit dem Namen des Gerichts (siehe [Bilder](#bilder), lässt sich ausschalten), und für **Links**, die du ihr gibst (siehe [Videos und Rezeptseiten](#videos-und-rezeptseiten)). Alles andere bleibt auf dem Mac, bis man Rezepte an das eigene Tandoor sendet.
 
 Dies ist ein privates Projekt und kein Teil von Tandoor.
 
@@ -27,7 +28,7 @@ Dies ist ein privates Projekt und kein Teil von Tandoor.
 
 **Schritt für Schritt von einem frischen Mac bis zur laufenden App: [app/README.md](app/README.md).**
 
-Es gibt keinen fertigen Download, die App wird aus dem Quellcode gebaut. Das braucht die Xcode Command Line Tools und Python ab 3.10:
+Es gibt keinen fertigen Download, die App wird aus dem Quellcode gebaut. Das braucht nur die Xcode Command Line Tools, das Python für die App holt das Skript selbst:
 
 ```bash
 git clone https://github.com/Baustellenbert/pdf2tandoor.git
@@ -35,7 +36,6 @@ cd pdf2tandoor
 app/bauen.sh
 ```
 
-Das Skript erwartet Python 3.12 von Homebrew. Ein anderes gibt man mit `PYTHON=/pfad/zu/python3 app/bauen.sh` an.
 Die fertige `Rezept2Tandoor.app` liegt danach neben dieser Anleitung und gehört in den Ordner „Programme“.
 
 Am besten baut man sie auf dem Mac, auf dem sie laufen soll: Auf einem Mac mit älterem macOS als dem des Build-Macs startet sie unter Umständen nicht.
@@ -43,13 +43,30 @@ Am besten baut man sie auf dem Mac, auf dem sie laufen soll: Auf einem Mac mit �
 ## Benutzung
 
 1. Stammen die Rezepte aus einem Kochbuch, oben links das Kochbuch wählen (siehe unten).
-2. PDFs oder Bilder ins Fenster ziehen. Bei mehreren Bildern fragt die App, ob sie zusammengehören, bei PDFs mit mehr als 10 Seiten, welche Seiten sie lesen soll.
+2. PDFs oder Bilder ins Fenster ziehen. Bei mehreren Bildern fragt die App, ob sie zusammengehören, bei PDFs mit mehr als 10 Seiten, welche Seiten sie lesen soll. Links zieht man ebenso hinein oder nimmt ⌘L.
 3. Rezepte durchsehen, vor allem die mit dem orangen Dreieck. Alle Felder lassen sich ändern, auch die Tags. Über das Menü an jeder Zutat (…) kommt sie in einen anderen Schritt oder an eine andere Stelle.
 4. „An Tandoor senden“ importiert alle Rezepte direkt, die noch nicht dort sind.
 
 Pro Rezept aus einem PDF mit Text dauert es etwa 1 bis 2 Minuten, bei Fotos und Scans etwa 2 bis 4 je Seite. Dort liest das Modell jede Zeile am Foto gegen, wenn es Bildverständnis hat, und berichtigt verlesene Wörter. Berichtigungen und unsichere Zahlen stehen in den Hinweisen. Die Bildersuche läuft danach im Hintergrund weiter.
 
 Die Liste bleibt nach dem Beenden erhalten, auch mit deinen Änderungen. Was noch nicht gelesen war, liest die App beim nächsten Start weiter. Beim Start verschwinden nur Einträge, die ganz in Tandoor angekommen sind. Die Daten liegen samt Kopien der Originale in `~/Library/Application Support/local.rezept2tandoor/liste/` und werden gelöscht, sobald du einen Eintrag entfernst.
+
+### Videos und Rezeptseiten
+
+⌘L oder das Ketten-Symbol öffnet das Feld für einen Link. Schneller geht es so:
+
+- Link aus dem Browser ins Fenster ziehen.
+- In einer anderen App einen Link oder Text markieren, dann Menü der App → „Dienste“ → „Mit Rezept2Tandoor lesen“.
+- Für Kurzbefehle: `rezept2tandoor://lesen?link=https://…` öffnen.
+
+**Videos** von Instagram, YouTube, TikTok und Facebook lädt die App mit [yt-dlp](https://github.com/yt-dlp/yt-dlp). Sie liest die Beschreibung, das Gesprochene und eingeblendeten Text. Versteht das Modell Bilder, sieht es sich dazu Einzelbilder an und ergänzt Handgriffe, die nur gezeigt werden. Steht in der Beschreibung ein Link zum Rezept, nimmt die App das Rezept von dort. Danach löscht sie das Video.
+
+**Rezeptseiten** liest sie mit [recipe-scrapers](https://github.com/hhursev/recipe-scrapers). Zutaten, Zeiten und Portionen kommen dann direkt von der Seite.
+
+- Beim ersten Video lädt die App einmalig das Whisper-Modell von Hugging Face (etwa 1,5 GB). Es liegt in `~/Library/Application Support/local.rezept2tandoor/` und läuft auf dem Mac.
+- Nach außen geht nur der Abruf des Videos oder der Seite, dazu höchstens einmal am Tag die Frage nach einer neuen Version von yt-dlp. Der Link steht später in Tandoor als Quelle.
+- Zeigt eine Plattform das Video nur nach Anmeldung, kannst du im Fenster für den Link einen Browser wählen, aus dem yt-dlp die Anmeldung übernimmt. Ein Zweitkonto ist besser, weil Plattformen Konten wegen automatischer Abrufe sperren können.
+- Mengen aus gesprochenem Text immer kurz prüfen, Whisper verhört sich.
 
 ### Modell wählen
 
@@ -98,7 +115,7 @@ Jedes Rezept soll ein Bild bekommen, damit man in Tandoor beim Stöbern etwas si
 
 Bei einem Bild aus dem Netz zeigt die App „Aus dem Netz“ mit Titel, Urheber, Lizenz und Link zur Quelle. Beim Senden steht diese Namensnennung zusätzlich am Ende der Beschreibung des Rezepts in Tandoor.
 
-**Was dabei nach außen geht:** die Suchbegriffe, also der Name des Gerichts, vom lokalen Modell ins Englische übersetzt und verallgemeinert, dazu wie bei jedem Webzugriff die IP-Adresse des Macs und der User-Agent `Rezept2Tandoor/1.4 (+https://github.com/Baustellenbert/pdf2tandoor)`. Die gewählten Bilder lädt die App von den Servern der Quelle (bei Openverse etwa Flickr). **Nie** gehen Rezepttext, Zutaten, die Tandoor-Adresse, der Token oder dein Name hinaus. Heißt ein Rezept „Omas Geburtstagskuchen von Anna“, steht das aber im Suchbegriff: Der Name des Gerichts ist ein Teil davon.
+**Was dabei nach außen geht:** die Suchbegriffe, also der Name des Gerichts, vom lokalen Modell ins Englische übersetzt und verallgemeinert, dazu wie bei jedem Webzugriff die IP-Adresse des Macs und der User-Agent `Rezept2Tandoor/1.5 (+https://github.com/Baustellenbert/pdf2tandoor)`. Die gewählten Bilder lädt die App von den Servern der Quelle (bei Openverse etwa Flickr). **Nie** gehen Rezepttext, Zutaten, die Tandoor-Adresse, der Token oder dein Name hinaus. Heißt ein Rezept „Omas Geburtstagskuchen von Anna“, steht das aber im Suchbegriff: Der Name des Gerichts ist ein Teil davon.
 
 Die Suche fragt die Quellen nacheinander mit Pausen und beachtet deren Grenzen (Wikimedia: User-Agent mit Kontakt, höchstens ein Zugriff gleichzeitig; Openverse ohne Konto: 100 Anfragen pro Minute und 1000 am Tag, bei einer Sperre ruht Openverse bis zum nächsten Start). Diese App nutzt die Openverse-API, wird von Openverse aber weder unterstützt noch zertifiziert.
 
@@ -177,10 +194,10 @@ Das ZIP-Format von Tandoor kennt keine Kochbücher. Die Rezepte bekommen darin s
 
 ## Terminal
 
-Dasselbe ohne App, das Ergebnis landet als ZIP im Ordner `ausgabe`. Braucht Python ab 3.9. Außerhalb von macOS brauchen Fotos und Scans zusätzlich das Paket `rapidocr`.
+Dasselbe ohne App, das Ergebnis landet als ZIP im Ordner `ausgabe`. Braucht Python ab 3.10. Außerhalb von macOS brauchen Fotos und Scans zusätzlich das Paket `rapidocr`.
 
 ```bash
-./rezept2tandoor rezept.pdf foto.heic
+./rezept2tandoor rezept.pdf foto.heic https://www.instagram.com/reel/…
 ```
 
 | Option | Bedeutung |
@@ -188,6 +205,8 @@ Dasselbe ohne App, das Ergebnis landet als ZIP im Ordner `ausgabe`. Braucht Pyth
 | `--zusammen` | alle angegebenen Bilder gehören zu einem Rezept |
 | `--seiten 1-3,7` | bei PDFs nur diese Seiten, sinnvoll bei Kochbüchern, ein ganzes dauert Stunden |
 | `-o ORDNER` | Zielordner |
+| `--whisper MODELL` | Modell für Gesprochenes in Videos, z. B. `large-v3-turbo` |
+| `--browser NAME` | Anmeldung für Videos aus diesem Browser übernehmen, z. B. `firefox` |
 | `--modelle` | zeigt die Modelle in LM Studio |
 | `--modell NAME` | dieses Modell nehmen, Standard: das gerade geladene oder das einzige vorhandene |
 | `--lmstudio URL` | Adresse von LM Studio, Standard `http://localhost:1234` |

@@ -14,7 +14,11 @@ ADRESSE = "http://localhost:1234"
 KONTEXT = 16384            # so viel braucht ein Durchgang: Anweisung, Rezeptseiten und Antwort
 
 
-class ModellFehler(Exception):
+class RezeptFehler(Exception):
+    """Fehler, der dem Nutzer ohne Traceback gezeigt wird."""
+
+
+class ModellFehler(RezeptFehler):
     """LM Studio antwortet nicht oder nicht brauchbar."""
 
 

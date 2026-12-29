@@ -3,10 +3,6 @@ import Combine
 import PDFKit
 import UniformTypeIdentifiers
 
-struct WerkzeugFehler: LocalizedError {
-    let errorDescription: String?
-}
-
 @MainActor
 final class Ablage: ObservableObject {
     enum ModellStand { case unbekannt, bereit, aus, zuAlt, ohneModell }
@@ -34,6 +30,7 @@ final class Ablage: ObservableObject {
     @Published var zugangOffen = false
     @Published var kochbuch = Kochbuch.gemerkt { didSet { Kochbuch.merken(kochbuch) } }
     @Published var kochbuchOffen = false
+    @Published var linkOffen = false
     @Published var sendet = false
     @Published var gesendet: Importergebnis?
     @Published var bilderFrage: [URL]?
@@ -77,9 +74,15 @@ final class Ablage: ObservableObject {
     var anzahlRezepte: Int { auftraege.reduce(0) { $0 + $1.ergebnisse.count } }
     var offen: Int { auftraege.filter(\.istOffen).count }
 
-    // MARK: Dateien annehmen
+    // MARK: Dateien und Links annehmen
 
+    /// Dateien, Links aus dem Browser und Aufrufe wie rezept2tandoor://lesen?link=https://…
     func annehmen(_ urls: [URL]) {
+        for url in urls where !url.isFileURL {
+            let angaben = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            linkAnnehmen(url.scheme == "rezept2tandoor" ? angaben?.first { $0.name == "link" }?.value ?? "" : url.absoluteString)
+        }
+        let urls = urls.filter(\.isFileURL)
         let passend = urls.filter { url in
             guard let typ = UTType(filenameExtension: url.pathExtension) else { return false }
             return Self.typen.contains { typ.conforms(to: $0) }
@@ -101,6 +104,29 @@ final class Ablage: ObservableObject {
         } else if !bilder.isEmpty {
             hinzufuegen(bilder)
         }
+    }
+
+    /// Der erste Link in einem Text, auch ohne „https://“ davor.
+    static func link(in text: String) -> URL? {
+        let sucher = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+        return sucher?.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap(\.url).first { ["http", "https"].contains($0.scheme) }
+    }
+
+    func linkAnnehmen(_ text: String) {
+        guard let link = Self.link(in: text) else {
+            meldung = "Darin steckt kein Link zu einem Video oder einer Rezeptseite."
+            return
+        }
+        if let vorhanden = auftraege.first(where: { $0.link == link }) {
+            auswahl = vorhanden.id
+            if case .fehler = vorhanden.stand { wiederholen(vorhanden.id) }
+            return
+        }
+        let auftrag = Auftrag(dateien: [], kopien: [], kochbuch: kochbuch, link: link)
+        auftraege.append(auftrag)
+        auswahl = auftrag.id
+        listeSichern()
+        weiter()
     }
 
     func bilderUebernehmen(zusammen: Bool) {
@@ -173,7 +199,10 @@ final class Ablage: ObservableObject {
             var ergebnisse: [Ergebnis] = []
             do {
                 if let modellFehlt { throw WerkzeugFehler(errorDescription: modellFehlt) }
-                let daten = try await werkzeug(["--json", "--zusammen"] + modellArgumente + (auftrag.seiten.map { ["--seiten", $0] } ?? []) + auftrag.kopien.map(\.path))
+                let daten = try await werkzeug(["--json", "--zusammen"] + modellArgumente + linkArgumente
+                                               + (auftrag.seiten.map { ["--seiten", $0] } ?? []) + ["--"] + auftrag.quellen) { schritt in
+                    if let j = self.auftraege.firstIndex(where: { $0.id == auftrag.id }) { self.auftraege[j].fortschritt = schritt }
+                }
                 let antwort = try JSONDecoder().decode(Antwort.self, from: daten)
                 geladenMerken(antwort.geladen)
                 if let fehler = antwort.error { throw WerkzeugFehler(errorDescription: fehler) }
@@ -188,6 +217,7 @@ final class Ablage: ObservableObject {
             laufend = nil
             if let j = auftraege.firstIndex(where: { $0.id == auftrag.id }) {
                 auftraege[j].stand = stand
+                auftraege[j].fortschritt = nil
                 auftraege[j].ergebnisse = ergebnisse
                 bilder.neueRezepte(auftraege[j].ergebnisse)
             }
@@ -195,25 +225,34 @@ final class Ablage: ObservableObject {
         }
     }
 
-    /// Ruft das mitgelieferte Werkzeug auf und gibt dessen Ausgabe zurück.
-    private func werkzeug(_ argumente: [String], eingabe: Data? = nil) async throws -> Data {
-        let p = Process()
-        p.executableURL = Bundle.main.resourceURL!.appendingPathComponent("werkzeug/rezept2tandoor")
-        p.arguments = argumente
+    private struct Fortschritt: Decodable { var fortschritt: String }
+
+    /// Ruft die Engine auf und gibt die letzte Zeile ihrer Ausgabe zurück. Die Zeilen davor sagen, was sie gerade tut.
+    private func werkzeug(_ argumente: [String], eingabe: Data? = nil, fortschritt: (String) -> Void = { _ in }) async throws -> Data {
+        let p = Werkzeug.prozess(argumente)
         let ausgabe = Pipe(), hinein = Pipe()
         p.standardOutput = ausgabe
         p.standardInput = hinein
-        p.standardError = FileHandle.nullDevice
         try p.run()
         if eingabe == nil { prozess = p }
         defer { if eingabe == nil { prozess = nil } }
-        return await Task.detached {
+        Task.detached {
             if let eingabe { try? hinein.fileHandleForWriting.write(contentsOf: eingabe) }
             try? hinein.fileHandleForWriting.close()
-            let daten = ausgabe.fileHandleForReading.readDataToEndOfFile()
-            p.waitUntilExit()
-            return daten
-        }.value
+        }
+        var letzte = Data()
+        for try await zeile in ausgabe.fileHandleForReading.bytes.lines {
+            letzte = Data(zeile.utf8)
+            if letzte.count < 1000, let schritt = try? JSONDecoder().decode(Fortschritt.self, from: letzte) { fortschritt(schritt.fortschritt) }
+        }
+        p.waitUntilExit()
+        return letzte
+    }
+
+    /// Für Links: Der Mac darf sich Zeit nehmen, darum das große Whisper-Modell.
+    private var linkArgumente: [String] {
+        let browser = VideoBrowser.gewaehlt
+        return ["--whisper", "large-v3-turbo", "--ablage", NachruestListe.ordner.path] + (browser == .keiner ? [] : ["--browser", browser.rawValue])
     }
 
     func aufraeumen() {

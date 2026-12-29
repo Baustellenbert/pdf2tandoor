@@ -1,15 +1,12 @@
 """Liest die Aufträge der Reihe nach im Hintergrund. Ist LM Studio nicht erreichbar, warten sie, bis der Rechner wieder läuft."""
-import shutil
 import sys
 import threading
 import traceback
 import uuid
-from types import SimpleNamespace
 
 import bilder
 import modell
-import rezept2tandoor as r
-import videos
+import quellen
 
 WARTEN = 30             # Sekunden bis zum nächsten Versuch, wenn LM Studio nicht erreichbar ist
 ENTLADEN_NACH = 300     # so lange bleibt das Modell nach dem letzten Rezept im Speicher
@@ -59,7 +56,7 @@ class Arbeiter(threading.Thread):
         self.speicher.setzen(kennung, stand="laeuft", meldung="Wird gelesen")
         try:
             ergebnisse = self.lesen(auftrag)
-        except r.RezeptFehler as e:
+        except modell.RezeptFehler as e:
             fehler = self.modellfehler()
             if fehler:      # mittendrin ausgegangen: später noch einmal
                 self.speicher.setzen(kennung, stand="wartet", meldung=f"Wartet auf LM Studio. {fehler}")
@@ -70,8 +67,6 @@ class Arbeiter(threading.Thread):
             traceback.print_exc()
             self.speicher.setzen(kennung, stand="fehler", meldung=f"Unerwarteter Fehler: {type(e).__name__}: {e}")
             return 0
-        finally:
-            shutil.rmtree(self.speicher.pfad(kennung) / "video", ignore_errors=True)
         if not self.speicher.pfad(kennung).is_dir():        # inzwischen gelöscht
             return 0
         rezepte = []
@@ -94,29 +89,22 @@ class Arbeiter(threading.Thread):
         try:
             name = self.speicher.einstellung("modell") or modell.aussuchen(self.konfig.lmstudio)
         except modell.ModellFehler as e:
-            raise r.RezeptFehler(str(e).replace("mit --modell und einem von diesen Namen", "in den Einstellungen. Zur Wahl stehen"))
+            raise modell.RezeptFehler(str(e).replace("mit --modell und einem von diesen Namen", "in den Einstellungen. Zur Wahl stehen"))
         daten = self.konfig.daten
-        args = SimpleNamespace(modell=name, lmstudio=self.konfig.lmstudio, seiten=auftrag["optionen"].get("seiten"),
-                               whisper=self.konfig.whisper, whisper_ablage=daten / "whisper", cookies=daten / "cookies.txt",
-                               ytdlp=daten / "yt-dlp", max_minuten=self.konfig.max_minuten)
-        if auftrag["link"]:
-            if self.konfig.ytdlp_aktualisieren:
-                melden("Video wird geladen")
-                videos.aktualisieren(args.ytdlp)
-            (ordner / "video").mkdir(exist_ok=True)
-            ergebnisse = videos.auswerten(auftrag["link"], ordner / "video", args, melden)
-        else:
-            ergebnisse = r.process([ordner / d for d in auftrag["dateien"]], args)
+        optionen = quellen.Optionen(modell=name, lmstudio=self.konfig.lmstudio, seiten=auftrag["optionen"].get("seiten"), ablage=daten,
+                                    whisper=self.konfig.whisper, cookies=daten / "cookies.txt", max_minuten=self.konfig.max_minuten,
+                                    aktualisieren=self.konfig.ytdlp_aktualisieren)
+        ergebnisse = quellen.auswerten(auftrag["link"] or [ordner / d for d in auftrag["dateien"]], optionen, melden)
         if self.speicher.einstellung("bildersuche", False):
-            self.bilder_suchen(ergebnisse, args, melden)
+            self.bilder_suchen(ergebnisse, optionen, melden)
         return ergebnisse
 
-    def bilder_suchen(self, ergebnisse, args, melden):
+    def bilder_suchen(self, ergebnisse, optionen, melden):
         gebremst = {}
         for ergebnis in (e for e in ergebnisse if not e["photo"]):
             melden("Bild wird im Netz gesucht")
             try:
-                foto, quelle = bilder.web_image(ergebnis["recipe"]["name"], args.modell, args.lmstudio, True, gebremst)
+                foto, quelle = bilder.web_image(ergebnis["recipe"]["name"], optionen.modell, optionen.lmstudio, True, gebremst)
             except (bilder.OhneNetz, bilder.QuelleFehler, modell.ModellFehler) as e:
                 print(f"Bildersuche: {e}", file=sys.stderr, flush=True)
                 continue

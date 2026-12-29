@@ -184,6 +184,21 @@ do {
     pruefe(neu[1].ergebnisse.map { $0.versand?.id } == [7, nil] && neu[1].kochbuch?.name == "Oma", "Versand und Kochbuch")
     pruefe(neu[2].stand == .fehler("Kein Rezept gefunden"), "Fehler bleibt")
     pruefe(!FileManager.default.fileExists(atPath: speicher.ordner(liste[2].id).path), "Erledigtes ist aufgeräumt")
+
+    var video = Auftrag(dateien: [], kopien: [], link: URL(string: "https://www.instagram.com/reel/abc/")!)
+    video.stand = .laeuft
+    video.fortschritt = "Video wird geladen"
+    try speicher.sichern([video])
+    let wieder = ListenSpeicher(ordner).laden().first { $0.id == video.id }
+    pruefe(wieder?.quellen == ["https://www.instagram.com/reel/abc/"] && wieder?.titel == "Link zu www.instagram.com", "Link übersteht den Neustart")
+    pruefe(wieder?.stand == .wartet && wieder?.fortschritt == nil, "Angefangener Link wartet wieder")
+
+    // Einträge von Version 1.4 kennen das Feld link noch nicht
+    let datei = speicher.ordner(video.id).appendingPathComponent("auftrag.json")
+    var alt = try JSONSerialization.jsonObject(with: Data(contentsOf: datei)) as! [String: Any]
+    alt["link"] = nil
+    try JSONSerialization.data(withJSONObject: alt).write(to: datei)
+    pruefe(ListenSpeicher(ordner).laden().contains { $0.id == video.id && $0.link == nil }, "Alte Liste bleibt lesbar")
 }
 
 // 8. Die Engine bekommt das Feld versand nicht zu sehen
@@ -191,6 +206,9 @@ var mitVersand = rezept("A")
 mitVersand.versand = Versand(id: 1, name: "A", neu: true)
 let text = String(decoding: try JSONEncoder().encode(mitVersand), as: UTF8.self)
 pruefe(!text.contains("versand"), "Kein versand im JSON für die Engine")
+mitVersand.recipe.source_url = "https://youtu.be/abc"
+let zurueck = try JSONDecoder().decode(Ergebnis.self, from: JSONEncoder().encode(mitVersand))
+pruefe(zurueck.recipe.source_url == "https://youtu.be/abc", "Die Quelle geht mit an Tandoor")
 
 // 9. Seitenauswahl
 for (eingabe, soll) in [("3", "3"), ("12-15, 20", "12-15,20"), ("1 – 4", "1-4"), ("", nil), ("0", nil), ("5-3", nil), ("99", nil),

@@ -39,16 +39,10 @@ final class BildLaeufer {
 
     private func starten(_ modell: [String]) throws {
         signal(SIGPIPE, SIG_IGN)       // ein beendeter Prozess soll beim Schreiben einen Fehler geben, nicht die App beenden
-        let p = Process()
-        p.executableURL = Bundle.main.resourceURL!.appendingPathComponent("werkzeug/rezept2tandoor")
-        p.arguments = ["--bildsuche"] + modell
-        if let konto = OpenverseKonto.laden() {
-            p.environment = ProcessInfo.processInfo.environment.merging(konto.umgebung) { $1 }
-        }
+        let p = Werkzeug.prozess(["--bildsuche"] + modell, umgebung: OpenverseKonto.laden()?.umgebung ?? [:])
         let aus = Pipe(), hinein = Pipe()
         p.standardOutput = aus
         p.standardInput = hinein
-        p.standardError = FileHandle.nullDevice
         try p.run()
         prozess = p
         eingabe = hinein.fileHandleForWriting

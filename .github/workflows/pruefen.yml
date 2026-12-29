@@ -28,7 +28,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install -r requirements.txt
+      - run: python -m pip install -r requirements-links.txt
       - run: python -m unittest discover tests
 
   web:
@@ -40,7 +40,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-liberation
+      - run: sudo apt-get update && sudo apt-get install -y fonts-liberation
       - run: python -m pip install -r web/requirements.txt
       - run: python -m unittest discover tests/web
 
@@ -50,9 +50,6 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
       - name: Swift-Tests
         working-directory: app
         run: |
@@ -61,12 +58,12 @@ jobs:
           xcrun swiftc -swift-version 5 -o "$RUNNER_TEMP/versand" Modelle.swift Versand.swift Liste.swift LMStudio.swift tests/versand/main.swift
           "$RUNNER_TEMP/versand"
       - name: App bauen
-        run: PYTHON="$(which python)" BAU="$RUNNER_TEMP/bau" app/bauen.sh
+        run: BAU="$RUNNER_TEMP/bau" app/bauen.sh
       - name: Python-Tests mit den Paketen der App
-        run: '"$RUNNER_TEMP/bau/venv/bin/python" -m unittest discover tests'
+        run: Rezept2Tandoor.app/Contents/Resources/python/bin/python3 -B -m unittest discover tests
       - name: Texterkennung im fertigen Werkzeug
         run: |
-          "$RUNNER_TEMP/bau/venv/bin/python" -c '
+          Rezept2Tandoor.app/Contents/Resources/python/bin/python3 -B -c '
           from PIL import Image, ImageDraw, ImageFont
           bild = Image.new("RGB", (1200, 800), "white")
           schrift = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 44)
@@ -74,7 +71,7 @@ jobs:
           ImageDraw.Draw(bild).multiline_text((60, 60), text, fill="black", font=schrift)
           bild.save("probe.png")'
           # Ohne LM Studio endet es nach der Texterkennung mit genau dieser Meldung
-          Rezept2Tandoor.app/Contents/Resources/werkzeug/rezept2tandoor --json --modell probe probe.png | tee antwort.json || true
+          Rezept2Tandoor.app/Contents/Resources/python/bin/python3 -B Rezept2Tandoor.app/Contents/Resources/engine/rezept2tandoor.py --json --modell probe probe.png | tee antwort.json || true
           grep -q "LM Studio ist unter" antwort.json
       - name: App starten
         run: |
