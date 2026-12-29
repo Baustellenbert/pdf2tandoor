@@ -393,6 +393,15 @@ def erstellen(konfig, arbeiten=True):
             raise HTTPException(404, "Kein Bild")
         return FileResponse(pfad, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=31536000"})     # ?v= ändert sich mit dem Bild
 
+    @api.get("/rezepte/{auftrag}/{rezept}/ausschnitt/{nummer}")
+    def ausschnitt_lesen(auftrag: str, rezept: str, nummer: int):
+        """Der Bildausschnitt zu einer unsicheren Zahl."""
+        finden(auftrag, rezept)
+        pfad = speicher.ausschnitt(auftrag, rezept, nummer)
+        if not pfad.exists():
+            raise HTTPException(404, "Kein Bild")
+        return FileResponse(pfad, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=31536000"})
+
     @api.put("/rezepte/{auftrag}/{rezept}/bild")
     def bild_setzen(auftrag: str, rezept: str, datei: Annotated[UploadFile, File()]):
         _, eintrag = finden(auftrag, rezept)

@@ -1,4 +1,5 @@
 """Liest die Aufträge der Reihe nach im Hintergrund. Ist LM Studio nicht erreichbar, warten sie, bis der Rechner wieder läuft."""
+import base64
 import sys
 import threading
 import traceback
@@ -82,12 +83,14 @@ class Arbeiter(threading.Thread):
             return 0
         rezepte = []
         for ergebnis in ergebnisse:
-            ergebnis.pop("stellen", None)       # Bildausschnitte zeigt nur die Mac-App, hier machten sie jede Abfrage der Liste langsam
             foto, eintrag = ergebnis.pop("photo"), {**ergebnis, "id": uuid.uuid4().hex, "bild": 0, "versand": None,
                                                     "kochbuch": auftrag["optionen"].get("kochbuch"), "schon_da": self.schon_da(ergebnis["recipe"]["name"])}
             if foto:
                 self.speicher.bild(kennung, eintrag["id"]).write_bytes(foto)
                 eintrag["bild"] = 1
+            for nummer, stelle in enumerate(eintrag.get("stellen", ())):      # als Dateien, in der Datenbank bremsten sie jede Abfrage der Liste
+                self.speicher.ausschnitt(kennung, eintrag["id"], nummer).write_bytes(base64.b64decode(stelle.pop("bild")))
+                stelle["nummer"] = nummer
             rezepte.append(eintrag)
         self.speicher.setzen(kennung, stand="fertig", meldung="", rezepte=rezepte)
         namen = ", ".join(r["recipe"]["name"] for r in rezepte)

@@ -348,7 +348,7 @@ async function rezeptAnsicht(auftrag, kennung) {
     hinweise.replaceChildren(...[
       stand.hints.length > 0 && h("details", { className: "karte hinweise", open: true }, h("summary", {}, stand.hints.length === 1 ? "1 Hinweis" : `${stand.hints.length} Hinweise`),
         einfache.length > 0 && hinweisListe(einfache),
-        stellen.map((s) => h("div", { className: "stelle" }, h("p", {}, s.hinweis), s.bild && h("img", { src: `data:image/jpeg;base64,${s.bild}`, alt: `Ausschnitt der Vorlage: ${s.zeile}` }),
+        stellen.map((s) => h("div", { className: "stelle" }, h("p", {}, s.hinweis), h("img", { src: `/api${pfad}/ausschnitt/${s.nummer}`, alt: `Ausschnitt der Vorlage: ${s.zeile}` }),
           h("div", { className: "reihe" }, h("span", {}, "Richtig ist"), antworten(s, s.alt), antworten(s, s.neu))))),
       stand.berichtigt?.length > 0 && h("details", { className: "karte" }, h("summary", {}, `Automatisch berichtigt (${stand.berichtigt.length})`), hinweisListe(stand.berichtigt))].filter(Boolean));
   }

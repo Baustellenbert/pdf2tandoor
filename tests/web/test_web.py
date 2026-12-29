@@ -2,6 +2,7 @@
 
 Aufruf im Projektordner: python -m unittest discover tests/web
 """
+import base64
 import copy
 import io
 import json
@@ -214,7 +215,7 @@ class Liste(Grundlage):
         """Ist eine unsichere Zahl beantwortet, verschwinden Hinweis und Ausschnitt. Der Rest bleibt."""
         pfad = self.rezept_anlegen()
         _, _, _, auftrag, kennung = pfad.split("/")
-        stellen = [{"hinweis": h, "alt": "1", "neu": "7", "zeile": "1 EL Öl", "bild": ""} for h in ("A", "B")]
+        stellen = [{"hinweis": h, "alt": "1", "neu": "7", "zeile": "1 EL Öl", "nummer": 0} for h in ("A", "B")]
         self.app.state.speicher.rezept_aendern(auftrag, kennung, hints=["A", "B", "C"], berichtigt=["D"], stellen=stellen)
         rezept = self.netz.get(pfad).json()["recipe"]
         self.assertEqual(self.netz.put(pfad, json={"recipe": rezept, "erledigt": ["A"]}).status_code, 200)
@@ -345,8 +346,21 @@ class Lesen(Grundlage):
         self.assertIn("250 g Nudeln", gelesen)
         self.assertIn("3 EL Olivenöl", gelesen)
         rezept = self.netz.get(f"/api/rezepte/{auftrag['id']}/{auftrag['rezepte'][0]['id']}").json()
-        self.assertIn("berichtigt", rezept)
-        self.assertNotIn("stellen", rezept)         # große Bildausschnitte gehören nicht in die Datenbank
+        self.assertEqual((rezept["berichtigt"], rezept["stellen"]), ([], []))
+
+    def test_ausschnitte_liegen_neben_der_datenbank(self):
+        stelle = {"hinweis": "Zahl bitte prüfen", "alt": "125", "neu": "175", "zeile": "125 g Mehl", "bild": base64.b64encode(jpeg("125 g Mehl")).decode()}
+        ergebnis = {"recipe": {"name": "Kuchen", "steps": []}, "photo": None, "photo_source": None, "hints": [stelle["hinweis"]], "berichtigt": [],
+                    "stellen": [stelle], "tag_info": "", "modell": "gemma"}
+        with mock.patch("quellen.auswerten", return_value=[ergebnis]):
+            self.netz.post("/api/dateien", files={"dateien": ("seite.jpg", jpeg("x"))})
+            auftrag, = self.warten()
+        pfad = f"/api/rezepte/{auftrag['id']}/{auftrag['rezepte'][0]['id']}"
+        self.assertEqual(self.netz.get(pfad).json()["stellen"], [{"hinweis": "Zahl bitte prüfen", "alt": "125", "neu": "175", "zeile": "125 g Mehl", "nummer": 0}])
+        self.assertEqual(self.netz.get(pfad + "/ausschnitt/0").content, jpeg("125 g Mehl"))
+        self.assertEqual(self.netz.get(pfad + "/ausschnitt/1").status_code, 404)
+        self.netz.cookies.clear()
+        self.assertEqual(self.netz.get(pfad + "/ausschnitt/0").status_code, 401)
 
     def test_video_wird_gelesen(self):
         """Ein echtes Video mit Ton und eingeblendetem Text. Nachgebaut sind Plattform, Whisper und Modell."""

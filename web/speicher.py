@@ -56,6 +56,9 @@ class Speicher:
     def bild(self, auftrag, rezept):
         return self.pfad(auftrag) / f"{rezept}.jpg"
 
+    def ausschnitt(self, auftrag, rezept, nummer):
+        return self.pfad(auftrag) / f"{rezept}-{int(nummer)}.jpg"
+
     def anlegen(self, titel, link=None, dateien=(), optionen=None, kennung=None):
         kennung = kennung or uuid.uuid4().hex
         self.pfad(kennung).mkdir(exist_ok=True)
