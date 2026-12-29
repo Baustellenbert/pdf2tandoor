@@ -1,10 +1,11 @@
 """Prüft Rezepte, die schon in Tandoor sind, auf Lücken und Unordnung. Liest nur und ändert nichts."""
 import collections
+import difflib
 import re
 
 import naehrwerte
-from tandoor import aehnlichkeit
-from zutaten import AMOUNT, UNITS, normalize, stem
+from mehrzahl import einheit, zutat
+from zutaten import AMOUNT, UNITS, normalize
 
 MENGE_IM_NAMEN = re.compile(rf"\s*(?:{AMOUNT}\s*\S|{UNITS}\s+\S)")
 ZEICHENSALAT = re.compile(r"&(?:amp|nbsp|quot|lt|gt|#\d+);|</?(?:p|br|b|i|strong|em|div|span|ul|li)\b[^>]*>|Ã[¤¶¼Ÿ„–œ]|\ufffd")
@@ -55,7 +56,7 @@ def alle_pruefen(tandoor, melden=lambda text: None):
     for n, eintrag in enumerate(liste, 1):
         melden(f"Rezept {n} von {len(liste)}")
         rezepte.append(tandoor.rezept(eintrag["id"]))
-    doppelt = doppelte(rezepte)
+    doppelt = doppelte(rezepte, melden)
     ergebnis = []
     for rezept in rezepte:
         funde = pruefen(rezept, grundlage)
@@ -68,30 +69,31 @@ def alle_pruefen(tandoor, melden=lambda text: None):
             "zutaten": gruppen({z["food"]["name"] for z in zutaten if z["food"]}), "einheiten": gruppen({z["unit"]["name"] for z in zutaten if z["unit"]}, einheit)}
 
 
-def doppelte(rezepte):
+def doppelte(rezepte, melden=lambda text: None):
     """{id: [Namen der anderen]} bei gleicher Quelle oder fast gleichem Namen."""
+    namen, treffer = [normalize(r["name"]) for r in rezepte], []
+    vergleich = difflib.SequenceMatcher(None, autojunk=False)
+    for k, b in enumerate(rezepte):
+        if k % 100 == 0:
+            melden(f"Namen werden verglichen ({k} von {len(rezepte)})")
+        vergleich.set_seq2(namen[k])        # der teure Teil, darum nur einmal je Name
+        for i, a in enumerate(rezepte[:k]):
+            if a.get("source_url") and a["source_url"] == b.get("source_url") or fast_gleich(vergleich, namen[i]):
+                treffer.append((i, k))
     paare = collections.defaultdict(list)
-    for i, a in enumerate(rezepte):
-        for b in rezepte[i + 1:]:
-            gleiche_quelle = a.get("source_url") and a["source_url"] == b.get("source_url")
-            if gleiche_quelle or aehnlichkeit(a["name"], b["name"]) >= FAST_GLEICH:
-                paare[a["id"]].append(b["name"])
-                paare[b["id"]].append(a["name"])
+    for i, k in sorted(treffer):
+        paare[rezepte[i]["id"]].append(rezepte[k]["name"])
+        paare[rezepte[k]["id"]].append(rezepte[i]["name"])
     return paare
 
 
-def einheit(name):
-    kurz = normalize(name).rstrip(".")
-    return next((gruppe for gruppe, formen in EINHEITEN.items() if kurz in formen), kurz)
+def fast_gleich(vergleich, name):
+    """Wie aehnlichkeit() in tandoor.py. Die beiden schnellen Schätzungen liegen nie zu niedrig, so bleibt der genaue Vergleich fast immer aus."""
+    vergleich.set_seq1(name)
+    return all(messen() >= FAST_GLEICH for messen in (vergleich.real_quick_ratio, vergleich.quick_ratio, vergleich.ratio))
 
 
-EINHEITEN = {"EL": {"el", "esslöffel", "essl", "eßl", "eßlöffel", "tbsp"}, "TL": {"tl", "teelöffel", "teel", "tsp"},
-             "g": {"g", "gr", "gramm"}, "kg": {"kg", "kilo", "kilogramm"}, "ml": {"ml", "milliliter"}, "l": {"l", "liter"},
-             "Stück": {"stück", "stücke", "stk", "stck", "st"}, "Päckchen": {"päckchen", "pck", "pkg", "packung", "pkt", "päck"},
-             "Prise": {"prise", "prisen", "pr"}, "Bund": {"bund", "bunde", "bd"}, "Zehe": {"zehe", "zehen"}, "Dose": {"dose", "dosen"}}
-
-
-def gruppen(namen, schluessel=lambda name: " ".join(stem(w) for w in name.split())):
+def gruppen(namen, schluessel=zutat):
     """Namen, die bis auf Schreibweise und Mehrzahl gleich sind, "Zwiebel" und "Zwiebeln"."""
     gefunden = collections.defaultdict(set)
     for name in namen:

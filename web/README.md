@@ -13,6 +13,8 @@ Die gelesenen Rezepte kann man durchsehen, ändern und an Tandoor senden. Dazu k
 - **[Gibt es das Rezept schon?](../README.md#gibt-es-das-rezept-schon)** Dann zeigt die App das vorhandene aus Tandoor.
 - **[Mit einem anderen Modell noch einmal lesen](../README.md#mit-einem-anderen-modell-noch-einmal-lesen)**
 - **[Vorhandene Rezepte prüfen und Nährwerte ergänzen](../README.md#vorhandene-rezepte-prüfen)**
+  - Gelten Angaben einer Zutat je Stück oder Packung (etwa ein Preis), zeigt die App, was daraus je 100 g wird, und rechnet erst nach deiner Bestätigung um. Tandoor nimmt Nährwerte nur je 100 g an.
+- **Zutaten und Einheiten aufräumen:** unter „Rezepte in Tandoor prüfen“ fehlende Mehrzahlen eintragen und Doppeltes wie „Zwiebel“ und „Zwiebeln“ zusammenführen. Jedes Paar bestätigst du einzeln, denn das Zusammenführen lässt sich nicht rückgängig machen.
 
 ## So liest sie Videos
 
@@ -74,7 +76,7 @@ In den Einstellungen unter „Benachrichtigungen“ einschalten, auf jedem Gerä
 - **Ohne Rezept im Video:** Steht es nur in den Kommentaren oder hinter einer Anmeldung, findet die App nichts und sagt das.
 - Mengen aus gesprochenem Text immer kurz prüfen, Whisper verhört sich.
 - Steht eine Zutat nur im Fließtext („in etwas Kokosöl ausbacken“), fehlt sie manchmal in der Liste. Auch Arbeits- und Wartezeit schätzt das Modell gelegentlich falsch.
-- **Teststand:** Geprüft auf einem Mac mit LM Studio und Gemma 4 12B: ein YouTube Short und ein TikTok mit Rezept, ein Instagram-Reel ohne Rezept (wird geladen und abgelehnt) und ein Foto. Zutaten und Mengen stimmten. Was im Video nur gezeigt und nicht gesagt oder geschrieben wird, fehlt in der Zubereitung. Senden, Dubletten, Prüfung und Nährwerte sind an einem Tandoor 2.7.9 getestet, die Datenbank für Nährwerte war dabei nachgebaut. Android, iPhone, Benachrichtigungen auf einem echten Handy und der Container zusammen mit LM Studio sind noch nicht getestet.
+- **Teststand:** Geprüft auf einem Mac mit LM Studio und Gemma 4 12B: ein YouTube Short und ein TikTok mit Rezept, ein Instagram-Reel ohne Rezept (wird geladen und abgelehnt) und ein Foto. Zutaten und Mengen stimmten. Was im Video nur gezeigt und nicht gesagt oder geschrieben wird, fehlt in der Zubereitung. Senden, Dubletten, Prüfung, Nährwerte, Umrechnen, Mehrzahl und Zusammenführen sind an einem Tandoor 2.7.9 getestet, die Datenbank für Nährwerte und die Antworten des Modells waren dabei nachgebaut. Android, iPhone, Benachrichtigungen auf einem echten Handy und der Container zusammen mit LM Studio sind noch nicht getestet.
 
 ## Entwickeln
 

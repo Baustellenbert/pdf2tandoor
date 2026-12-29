@@ -210,6 +210,17 @@ class Liste(Grundlage):
         rezept["steps"] = []
         self.assertEqual(self.netz.put(pfad, json={"recipe": rezept}).status_code, 422)
 
+    def test_beantwortete_hinweise(self):
+        """Ist eine unsichere Zahl beantwortet, verschwinden Hinweis und Ausschnitt. Der Rest bleibt."""
+        pfad = self.rezept_anlegen()
+        _, _, _, auftrag, kennung = pfad.split("/")
+        stellen = [{"hinweis": h, "alt": "1", "neu": "7", "zeile": "1 EL Öl", "bild": ""} for h in ("A", "B")]
+        self.app.state.speicher.rezept_aendern(auftrag, kennung, hints=["A", "B", "C"], berichtigt=["D"], stellen=stellen)
+        rezept = self.netz.get(pfad).json()["recipe"]
+        self.assertEqual(self.netz.put(pfad, json={"recipe": rezept, "erledigt": ["A"]}).status_code, 200)
+        neu = self.netz.get(pfad).json()
+        self.assertEqual((neu["hints"], neu["berichtigt"], neu["stellen"]), (["B", "C"], ["D"], stellen[1:]))
+
     def test_bild(self):
         pfad = self.rezept_anlegen()
         self.assertEqual(self.netz.get(pfad + "/bild").status_code, 404)
@@ -282,6 +293,37 @@ class Senden(Grundlage):
         self.assertEqual((eintraege, fehler), ([(1, "Suppe", True), (2, "Rote Suppe", False)], ""))
         self.assertEqual(t.protokoll_lesen("2 importiert", ["A", "B"])[0], [(0, "A", True), (0, "B", True)])
         self.assertIn("ERROR x", t.protokoll_lesen("1 - A\nERROR x\n1 importiert", ["A", "B"])[1])
+
+    def test_protokoll_mit_gleichen_namen(self):
+        """So schreibt es Tandoor 2.7.9. Von gleichen Namen im Paket legt es den ersten an, wenn es ihn noch nicht gab."""
+        text = ("4 - A \n5 - Doppelt \n6 - Doppelt \n7 - Kartoffelsuppe \n8 - Suppe, klar \n9 - Suppe, klar \n10 - Suppe \n\n"
+                "The following recipes were ignored because they already existed: Doppelt, Kartoffelsuppe, Suppe, klar\n\nImported 4 recipes.\n")
+        namen = ["A", "Doppelt", "Doppelt", "Kartoffelsuppe", "Suppe, klar", "Suppe, klar", "Suppe"]
+        self.assertEqual([neu for _, _, neu in t.protokoll_lesen(text, namen)[0]], [True, True, False, False, True, False, True])
+        self.assertEqual([neu for *_, neu in t.protokoll_lesen("1 - A\n2 - A\nSchon da: A, A\n0 neu", ["A", "A"])[0]], [False, False])
+
+    def test_zwei_gleichnamige_rezepte(self):
+        for _ in range(2):
+            self.rezept_anlegen("Suppe", kochbuch="Omas")
+        antwort = self.netz.post("/api/senden", json={}).json()
+        self.assertEqual(antwort, {"neu": 1, "vorhanden": ["Suppe"], "fehler": []})
+
+    def test_mehrzahl_kommt_an(self):
+        """Kennt Tandoor nur „Zwiebeln“, bleibt es dabei, sonst entstünde dort eine zweite Zutat."""
+        pfad = self.rezept_anlegen("Salat")
+        rezept = self.netz.get(pfad).json()["recipe"]
+        rezept["steps"][0]["ingredients"] = [{"food": {"name": n, "plural_name": m}, "unit": {"name": "Dose", "plural_name": "Dosen"}, "amount": 2, "note": "", "is_header": False,
+                                              "no_amount": False} for n, m in (("Zwiebel", "Zwiebeln"), ("Gurke", "Gurken"))]
+        self.assertEqual(self.netz.put(pfad, json={"recipe": rezept}).status_code, 200)
+        gespeichert = self.netz.get(pfad).json()["recipe"]["steps"][0]["ingredients"]
+        self.assertEqual([(z["food"]["name"], z["food"]["plural_name"], z["unit"]["plural_name"]) for z in gespeichert], [("Zwiebel", "Zwiebeln", "Dosen"), ("Gurke", "Gurken", "Dosen")])
+        self.tandoor.foods.append(nachbau.lebensmittel(1, "Zwiebeln"))
+        self.assertEqual(self.netz.post("/api/senden", json={}).json()["neu"], 1)
+        zutaten = next(iter(self.tandoor.rezepte.values()))["steps"][0]["ingredients"]
+        self.assertEqual([(z["food"]["name"], z["food"]["plural_name"]) for z in zutaten], [("Zwiebeln", None), ("Gurke", "Gurken")])
+        self.assertEqual(self.netz.get(pfad).json()["recipe"]["steps"][0]["ingredients"][0]["food"]["name"], "Zwiebel")
+        rezept["steps"][0]["ingredients"][0]["food"]["plural_name"] = "x" * 129
+        self.assertEqual(self.netz.put(pfad, json={"recipe": rezept}).status_code, 422)
 
     def test_pakete(self):
         self.assertEqual([len(p) for p in t.pakete([0] * 23)], [10, 10, 3])
