@@ -189,6 +189,8 @@ Zwei Fehler, die beim Rezepttext auffielen (eine Zutat im falschen Schritt, eine
 
 **Nicht geprüft:**
 
+- **Version 1.7 auf dem Mac.** Sie räumt Reste der Texterkennung auf und meldet auffällige Mengen. Getestet ist das unter Linux mit erfundenen Rezepten, nicht mit echter Handschrift.
+
 - **Die Fenster von Version 1.6 von Hand.** Das betrifft vor allem Einfügen mit ⌘V, Fotos und Scans vom iPhone, Entfernen mit ⌘Z, das Beenden, die Einstellungen und das Archiv.
 - **Ein Instagram-Reel mit Rezept.** Das getestete wurde geladen und richtig als „kein Rezept“ erkannt.
 - **Die neuen Fenster von Hand**, also „Rezepte in Tandoor prüfen“, Dubletten und Neulesen in der App. Ihre Funktionen sind über die Engine an einem Tandoor 2.7.9 getestet, die Datenbank für Nährwerte war dabei nachgebaut.

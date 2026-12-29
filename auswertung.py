@@ -5,6 +5,7 @@ import string
 import bilder
 import mehrzahl
 import modell
+import plausibel
 import pruefen
 import tags
 from modell import KeinRezept, RezeptFehler, ZuLang
@@ -198,10 +199,14 @@ def to_tandoor(raw):
     steps = [{"name": clip(s["titel"], 128), "instruction": s["anweisung"].strip(), "ingredients": lists[order],
               "time": 0, "order": order, "show_as_header": bool(s["titel"].strip()), "show_ingredients_table": True}
              for order, s in enumerate(texts or [{"titel": "", "anweisung": ""}])]
+    description, rest = plausibel.beschreibung_teilen(raw["beschreibung"])
+    if rest:
+        steps.append({"name": "Mehr zum Rezept", "instruction": rest, "ingredients": [], "time": 0, "order": len(steps),
+                      "show_as_header": True, "show_ingredients_table": False})
     return {
         "name": clip(string.capwords(raw["name"]) if raw["name"].isupper() else raw["name"], 128)
                 or "Unbenanntes Rezept",
-        "description": clip(raw["beschreibung"], 512),
+        "description": description,
         "keywords": [],
         "steps": steps,
         "working_time": max(0, raw["arbeitszeit_min"]),
@@ -348,6 +353,7 @@ def process_text(pages, args, melden=lambda text: None, *, photo=lambda raw, sin
             raw.update(known or {})
         clean(raw)
         fix_groups(raw, plain)
+        plausibel.saeubern(raw, plain)
         raw["schritte"] = [s for s in raw["schritte"] if s["anweisung"].strip()]
         added_lines.append(add_missed(raw, plain) if single else [])
     missed = find_missed(raws, plain)
@@ -358,7 +364,7 @@ def process_text(pages, args, melden=lambda text: None, *, photo=lambda raw, sin
         checked, dropped = pruefen.pruefen(raw, plain if single else "", look(raw) if added else [], added, header_times, asker(args), mentions,
                                            RezeptFehler, foto=scanned)
         misread, corrected, spots = pruefen.hinweise_zum_lesen(raw, found, base64_jpeg)
-        hints, corrected = doubts + misread + checked, corrected + dropped
+        hints, corrected = doubts + plausibel.zweifel(raw, scanned, single) + misread + checked, corrected + dropped
         amounts = {i["zeile"]: i["menge"].strip() for i in raw["zutaten"]}
         for line in (line for line in added if line in amounts):        # ohne Menge könnte es auch etwas anderes als eine Zutat sein
             (corrected if amounts[line] else hints).append(f"vom Modell übersehen und nachgetragen: „{line}“")
