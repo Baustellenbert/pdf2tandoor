@@ -8,6 +8,7 @@ from PIL import Image, ImageOps
 
 from bilder import encode_jpeg
 from modell import KeinRezept, RezeptFehler
+from plausibel import lateinisch
 
 MIN_TEXT_CHARS = 80       # weniger Text auf einer Seite: Texterkennung auf das Seitenbild anwenden
 PICTURE_SIZE = 1600       # längere Seite der Bilder für den Vergleich mit dem Foto
@@ -164,7 +165,7 @@ def recognize(picture):
         # häufigster Lesefehler: "Olivenol", "Ol", "ÖI" mit großem i
         text = re.sub(r"\b(Ol|[OÖ]I)\b", "Öl", text)
         text = re.sub(r"((?i:oliven|raps|sonnenblumen|sesam|erdnuss|kokos|pflanzen|speise|nuss|kern|brat))([oO]l|öI)\b", r"\1öl", text)
-        text = fix_fractions(text)
+        text = fix_fractions(lateinisch(text))
         if text:
             boxes.append((left, bottom, right, top, text))
     return boxes
