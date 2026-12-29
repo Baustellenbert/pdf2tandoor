@@ -30,6 +30,7 @@ struct Auftrag: Identifiable {
     var link: URL?              // Video oder Rezeptseite, dann gibt es keine Dateien
     var fortschritt: String?    // was die Engine gerade tut
     var anteil: Double?         // davon geschafft, 0 bis 1, falls bekannt
+    var begonnen: Date?         // seit wann die Engine daran liest
     var modell: String?         // nur beim Neulesen: das Modell dafür
 
     /// Die Rezepte der gewählten Fassung.

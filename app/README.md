@@ -113,7 +113,7 @@ Fragt macOS nach einem Passwort, ist das dein Passwort für deinen Mac-Benutzer.
 
 1. Doppelklicke in „Programme“ auf **Rezept2Tandoor**.
 2. Beim Test kam keine Warnung. Zeigt macOS trotzdem einen Hinweis, dass die App nicht überprüft werden kann, öffne sie mit Rechtsklick → **Öffnen**.
-3. Wähle unten links in der App das Modell. Steht dort „LM Studio antwortet nicht“, klicke auf **LM Studio starten**.
+3. Wähle unten links in der App das Modell. Antwortet LM Studio nicht, steht dort der Knopf **LM Studio starten**, oder **LM Studio herunterladen**, falls es noch fehlt.
 4. Verbinde die App mit deinem Tandoor. Beim ersten Senden fragt sie nach Adresse und API-Token. Den Token legst du in Tandoor unter **Einstellungen → API → Neu** an, mit dem Scope `read write`. Tandoor zeigt ihn nur direkt nach dem Anlegen. Die App speichert ihn im Schlüsselbund von macOS.
 
 Wie du die App benutzt, steht im [README im Hauptordner](../README.md#benutzung).
@@ -167,9 +167,18 @@ Die App braucht die Schnittstelle, die es ab LM Studio 0.4 gibt. Aktualisiere LM
 **LM Studio meldet beim Laden zu wenig Speicher**
 Wähle ein kleineres Modell oder entlade in LM Studio andere Modelle.
 
+**Ein Rezept lässt sich nicht lesen, und der Grund ist unklar**
+Die App schreibt mit, was beim Lesen passiert. Die Datei öffnest du so:
+
+```bash
+open ~/Library/Logs/Rezept2Tandoor/engine.log
+```
+
+Token und Passwörter ersetzt die App darin durch „…“. Sieh die Datei trotzdem durch, bevor du sie weitergibst, es können Links und Dateinamen darin stehen.
+
 ## Grenzen
 
-**Geprüft** auf einem Mac mini (M4 Pro) mit macOS 27.3:
+**Geprüft** mit Version 1.5 auf einem Mac mini (M4 Pro) mit macOS 27.3:
 
 - Bau aus einem frischen Klon mit eigenem `BAU`. Die fertige App ist etwa 530 MB groß, weil sie ihr eigenes Python mitbringt.
 - Die Swift-Tests und die Python-Tests mit dem Python der App.
@@ -178,6 +187,7 @@ Wähle ein kleineres Modell oder entlade in LM Studio andere Modelle.
 
 **Nicht geprüft:**
 
+- **Die Oberfläche von Version 1.6.** Sie ist bisher nur unter Linux gegen nachgebaute Schnittstellen von macOS geprüft, nicht mit dem Compiler von Apple und nicht von Hand. Das betrifft vor allem Einfügen mit ⌘V, Fotos und Scans vom iPhone, Entfernen mit ⌘Z, das Beenden, die Einstellungen und das Archiv. Die Swift-Tests ohne Oberfläche laufen unter Linux durch.
 - **Ein Instagram-Reel mit Rezept.** Das getestete wurde geladen und richtig als „kein Rezept“ erkannt.
 - **Die neuen Fenster von Hand**, also „Rezepte in Tandoor prüfen“, Dubletten und Neulesen in der App. Ihre Funktionen sind über die Engine an einem Tandoor 2.7.9 getestet, die Datenbank für Nährwerte war dabei nachgebaut.
 - **Intel-Macs.**

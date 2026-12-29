@@ -36,7 +36,7 @@ struct Warteschlange {
             (laufend, pausiert) = (nil, modellFehlt)
             return nil
         }
-        auftraege[i].stand = .laeuft
+        (auftraege[i].stand, auftraege[i].begonnen) = (.laeuft, .now)
         return auftraege[i]
     }
 

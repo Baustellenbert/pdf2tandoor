@@ -51,7 +51,7 @@ enum Bild {
             if stueck.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier),
                let url = await url(stueck), let daten = jpeg(aus: url) { return daten }
             if stueck.hasItemConformingToTypeIdentifier(UTType.image.identifier),
-               let daten = await daten(stueck), let jpeg = jpeg(aus: daten) { return jpeg }
+               let daten = await daten(stueck, als: .image), let jpeg = jpeg(aus: daten) { return jpeg }
         }
         return nil
     }
@@ -62,9 +62,9 @@ enum Bild {
         }
     }
 
-    private static func daten(_ stueck: NSItemProvider) async -> Data? {
+    static func daten(_ stueck: NSItemProvider, als art: UTType) async -> Data? {
         await withCheckedContinuation { weiter in
-            stueck.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { daten, _ in weiter.resume(returning: daten) }
+            _ = stueck.loadDataRepresentation(forTypeIdentifier: art.identifier) { daten, _ in weiter.resume(returning: daten) }
         }
     }
 }
@@ -87,7 +87,8 @@ struct BildFeld: View {
     @State private var vorschau: NSImage?
     @State private var fehler: String?
     @State private var einschalten = false
-    @State private var voriges: (photo: String, quelle: BildQuelle?)?      // zuletzt entfernt, lässt sich zurückholen
+    @State private var voriges: (photo: String, quelle: BildQuelle?)?      // zuletzt entfernt oder ersetzt, lässt sich zurückholen
+    @State private var abgelehnt: [String] = []        // Seiten der Bilder aus dem Netz, die der Nutzer nicht wollte
 
     var body: some View {
         LabeledContent("Bild") {
@@ -123,12 +124,12 @@ struct BildFeld: View {
                     if ergebnis.photo != nil { Button("Entfernen", role: .destructive, action: entfernen) }
                 }
                 HStack {
-                    if voriges != nil { Button("Voriges Bild zurückholen", action: zurueckholen) }
+                    if let voriges, voriges.photo != ergebnis.photo { Button("Voriges Bild zurückholen", action: zurueckholen) }
                     Button(ergebnis.photo_source == nil ? "Im Netz suchen" : "Anderes Bild suchen", action: suchenOderFragen)
                         .disabled(bilder.sucht(ergebnis.id))
-                        .help("Sucht mit dem Namen des Gerichts nach einem frei lizenzierten Bild. Ein vorhandenes lässt sich danach zurückholen.")
+                        .help("Sucht mit dem Namen des Gerichts nach einem frei lizenzierten Bild. Das jetzige lässt sich danach zurückholen.")
                 }
-                if ergebnis.photo == nil { suchStand }
+                if ergebnis.photo == nil || ergebnis.photo_source != nil { suchStand }
                 if let fehler { HinweisText(fehler, art: .fehler).font(.caption) }
             }
         }
@@ -177,13 +178,21 @@ struct BildFeld: View {
 
     private func suchen() {
         fehler = nil
-        if ergebnis.photo != nil { entfernen() }        // sonst behielte der BildSucher das vorhandene
+        if let seite = ergebnis.photo_source?.seite {
+            // Bleibt stehen, bis ein anderes gefunden ist
+            merken()
+            if !abgelehnt.contains(seite) { abgelehnt.append(seite) }
+        } else if ergebnis.photo != nil {
+            entfernen()         // sonst behielte der BildSucher das eigene
+        }
         if !bilder.imNetz { bilder.imNetz = true }
-        bilder.suchen(ergebnis)
+        bilder.suchen(ergebnis, ohne: abgelehnt)
     }
 
+    private func merken() { voriges = ergebnis.photo.map { (photo: $0, quelle: ergebnis.photo_source) } }
+
     private func entfernen() {
-        voriges = ergebnis.photo.map { (photo: $0, quelle: ergebnis.photo_source) }
+        merken()
         ergebnis.bildSetzen(nil)
     }
 

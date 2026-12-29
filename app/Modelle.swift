@@ -93,6 +93,12 @@ struct Zutat: Codable, Equatable, Identifiable {
             no_amount = gelesen == nil
         }
     }
+    /// Ob ein getippter Text schon genau diese Menge meint, etwa „1/2“ bei 0,5.
+    func entspricht(menge text: String) -> Bool {
+        var probe = self
+        probe.mengeText = text
+        return Menge.gueltig(text) && probe == self
+    }
     private var notizTeile: [String] { note.components(separatedBy: ", ") }
     private var spanne: Int? {
         no_amount || is_header ? nil : notizTeile.firstIndex { Menge.lesen($0).map { $0.notiz != nil && $0.betrag == amount } ?? false }
@@ -192,6 +198,10 @@ struct Rezept: Codable, Equatable {
               steps[s].ingredients.indices.contains(i + richtung) else { return }
         steps[s].ingredients.swapAt(i, i + richtung)
         ordnen()
+    }
+
+    mutating func zutatEntfernen(_ id: UUID) {
+        for s in steps.indices { steps[s].ingredients.removeAll { $0.id == id } }
     }
 
     /// Legt alle Zutaten wieder in den ersten Schritt, Gruppen wie „Für den Teig“ bleiben zusammen.

@@ -96,7 +96,7 @@ struct SendeFrage: Equatable {
     }
 
     var text: String {
-        func liste(_ namen: [String]) -> String { namen.map { "„\($0)“" }.joined(separator: ", ") }
+        func liste(_ namen: [String]) -> String { namen.map { "„\($0)“" }.gekuerzt() }
         var teile: [String] = []
         if let nichtNachgesehen { teile.append("Ob es die Rezepte in Tandoor schon gibt, ließ sich nicht nachsehen: \(nichtNachgesehen)") }
         if !gleich.isEmpty { teile.append("Gleicher Name, Tandoor überspringt sie: \(liste(gleich.map(\.name))). Willst du beide behalten, ändere vorher den Namen.") }

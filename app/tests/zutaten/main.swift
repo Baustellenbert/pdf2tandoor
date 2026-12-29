@@ -256,7 +256,22 @@ do {
     pruefe(bruch.beantworten(stelle("1/2", "1 1/2", "1/2 Zitrone"), mit: "1 1/2") && bruch.recipe.steps[0].ingredients[0].amount == 1.5, "Brüche")
 
     var zwei = ergebnis([zutat("Mehl", 125), zutat("Milch", 300)], "", [mehl, stelle("300", "800", "300 ml Milch")])
+    pruefe(zwei.zutat(zu: mehl) == zwei.recipe.steps[0].ingredients[0].id && davor.zutat(zu: mehl) == nil && ofen.zutat(zu: stelle("160", "180", "Bei 160 Grad backen")) == nil, "Betroffene Zutat, nur wenn eindeutig")
     pruefe(zwei.beantworten(mehl, mit: "175") && zwei.offeneHinweise.count == 2 && zwei.beantworten(zwei.stellen![0], mit: "800") && zwei.offeneHinweise == ["Anderes"], "Zwei Stellen zum selben Hinweis")
+}
+
+// Das Mengenfeld übernimmt Änderungen von außen, ohne beim Tippen dazwischenzufunken
+do {
+    var z = zutat("Mehl")
+    z.mengeText = "1/2"
+    pruefe(z.entspricht(menge: "1/2") && z.entspricht(menge: "0,5") && !z.entspricht(menge: "0,7") && !z.entspricht(menge: "1/") && !z.entspricht(menge: ""), "Bruch")
+    z.mengeText = "2-3"
+    pruefe(z.entspricht(menge: "2-3") && !z.entspricht(menge: "2"), "Spanne")
+    z.mengeText = ""
+    pruefe(z.entspricht(menge: "") && !z.entspricht(menge: "1"), "Ohne Menge")
+    var r = rezept([schritt("", [zutat("A"), zutat("B")]), schritt("", [zutat("C")])])
+    r.zutatEntfernen(r.steps[1].ingredients[0].id)
+    pruefe(r.steps.map { $0.ingredients.map(\.nameText) } == [["A", "B"], []], "Nur die eine Zutat entfernt")
 }
 
 // Mit einem Pfad als Argument schreibt das Programm ein Beispiel-Rezept als JSON, das die App

@@ -1,7 +1,7 @@
-// Prüft Warteschlange, Senden in Paketen, Importprotokoll, Aufbewahren der Liste, Archiv, Eingaben und das Beenden von Prozessen.
+// Prüft Warteschlange, Senden in Paketen, Importprotokoll, Aufbewahren der Liste, Archiv, Eingaben, die Texte der Oberfläche und das Beenden von Prozessen.
 // Braucht weder Tandoor noch LM Studio.
 // Ausführen (aus dem Ordner app):
-//   xcrun swiftc -swift-version 5 -o "$TMPDIR/versand-test" Modelle.swift Stellen.swift Versand.swift Sendeplan.swift Liste.swift Warteschlange.swift Archiv.swift Werkzeug.swift LMStudio.swift Links.swift TandoorDaten.swift tests/versand/main.swift
+//   xcrun swiftc -swift-version 5 -o "$TMPDIR/versand-test" Modelle.swift Stellen.swift Versand.swift Sendeplan.swift Liste.swift Warteschlange.swift Archiv.swift Werkzeug.swift LMStudio.swift Links.swift TandoorDaten.swift Anzeige.swift tests/versand/main.swift
 //   "$TMPDIR/versand-test"
 import Foundation
 
@@ -619,6 +619,80 @@ do {
                             ("ftp://x", nil)] as [(String, String?)] {
         pruefe(LMStudio.adresse(aus: eingabe)?.absoluteString == soll, "Adresse „\(eingabe)“: \(String(describing: LMStudio.adresse(aus: eingabe)))")
     }
+}
+
+// Was die Oberfläche zu einem Eintrag sagt
+do {
+    func auftrag(_ ergebnisse: [Ergebnis], _ stand: Auftrag.Stand = .fertig, buch: Kochbuch? = nil) -> Auftrag {
+        var a = Auftrag(dateien: [URL(fileURLWithPath: "/tmp/a.pdf")], kopien: [], kochbuch: buch)
+        a.ergebnisse = ergebnisse
+        a.stand = stand
+        return a
+    }
+    func gesendet(_ name: String, neu: Bool) -> Ergebnis {
+        var e = rezept(name)
+        e.versand = Versand(id: 7, name: name, neu: neu)
+        return e
+    }
+    var unklar = rezept("Unklar")
+    unklar.hints = ["Zahl prüfen"]
+
+    pruefe(auftrag([unklar]).zeichen(schonDa: true) == [.pruefen, .schonDa], "„Schon da“ verdrängt „Bitte prüfen“ nicht")
+    pruefe(auftrag([rezept("A")]).zeichen(schonDa: false) == [.bereit], "Bereit")
+    pruefe(auftrag([gesendet("A", neu: true), unklar]).zeichen(schonDa: false) == [.pruefen, .teilweise], "Teilweise in Tandoor, der Rest ist zu prüfen")
+    pruefe(auftrag([gesendet("A", neu: true)]).zeichen(schonDa: false) == [.inTandoor], "In Tandoor")
+    pruefe(auftrag([gesendet("A", neu: true)], buch: Kochbuch(name: "Oma")).zeichen(schonDa: false) == [.kochbuchFehlt], "Noch nicht einsortiert")
+    pruefe(auftrag([gesendet("A", neu: false)]).zeichen(schonDa: true) == [.uebersprungen], "Übersprungenes sieht nicht aus wie Gesendetes")
+    pruefe(auftrag([gesendet("A", neu: false)]).untertitel(pausiert: false) == "Übersprungen, Name gibt es schon", "Übersprungen im Untertitel")
+    pruefe(auftrag([gesendet("A", neu: true), gesendet("B", neu: false)]).untertitel(pausiert: false).hasPrefix("Teils übersprungen"), "Nur ein Teil übersprungen")
+    pruefe(auftrag([gesendet("A", neu: true), rezept("B")]).untertitel(pausiert: false) == "Teilweise in Tandoor · a.pdf", "Teilweise im Untertitel")
+    pruefe(auftrag([], .wartet).untertitel(pausiert: true) == "Wartet auf LM Studio" && auftrag([], .wartet).untertitel(pausiert: false) == "Wartet", "Wartet")
+    pruefe(auftrag([], .angehalten).zeichen(schonDa: false) == [.angehalten] && auftrag([], .fehler("x")).zeichen(schonDa: false) == [.fehler], "Angehalten und Fehler")
+
+    var gelesen = auftrag([])
+    for modell in ["a", "b", "a"] {
+        var e = rezept("Suppe")
+        e.modell = modell
+        _ = gelesen.gelesen([e], .fertig)
+    }
+    pruefe(gelesen.fassungsNamen { $0.uppercased() }.map(\.name) == ["A", "B", "A (2. Mal)"], "Fassungen unterscheidbar: \(gelesen.fassungsNamen { $0 })")
+
+    let plan = Sendeplan([auftrag([rezept("A"), rezept("B")]), auftrag([], .laeuft)], .alle)
+    pruefe(plan.beschriftung(offen: 1) == "Fertige senden (2)" && plan.beschriftung(offen: 0) == "An Tandoor senden", "Hauptknopf")
+
+    let tandoor = URL(string: "https://t.example/kueche")!
+    pruefe(Versand(id: 7, name: "A", neu: true).adresse(in: tandoor)?.absoluteString == "https://t.example/kueche/recipe/7", "Adresse in Tandoor")
+    pruefe(Versand(id: 0, name: "A", neu: true).adresse(in: tandoor) == nil && Versand(id: 7, name: "A", neu: false).adresse(in: tandoor) == nil, "Ohne gültige Nummer keine Adresse")
+
+    let beginn = Date(timeIntervalSince1970: 0)
+    for (sekunden, soll) in [(10, "gerade begonnen"), (60, "seit 1 Minute"), (119, "seit 1 Minute"), (119.9, "seit 2 Minuten"), (600, "seit 10 Minuten")] as [(Double, String)] {
+        pruefe(Dauer.seit(beginn, jetzt: beginn + sekunden) == soll, "\(sekunden) Sekunden: \(Dauer.seit(beginn, jetzt: beginn + sekunden))")
+    }
+
+    var schlange = Warteschlange(), liste = [auftrag([], .wartet)]
+    _ = schlange.naechster(liste)
+    pruefe(schlange.beginnen(&liste, modellFehlt: nil)?.begonnen != nil && liste[0].begonnen != nil, "Beginn des Lesens gemerkt")
+
+    var stand = Importergebnis(neu: 0, vorhanden: (1...12).map { "R\($0)" })
+    pruefe(stand.titel == "Nichts importiert" && stand.text.hasSuffix("R8 … und 4 weitere"), "Lange Namensliste gekürzt: \(stand.text)")
+    stand.kochbuecher = [Einsortiert(buch: Kochbuch(name: "Oma"), dazu: 1, schonDrin: 2, offen: ["X"])]
+    pruefe(stand.titel == "Kochbuch ergänzt" && stand.text.hasSuffix("Kochbuch „Oma“: 1 Rezept einsortiert, 2 waren schon drin.\nNicht ins Kochbuch „Oma“ gelegt: X."), "Kochbuch: \(stand.text)")
+}
+
+// Ob das Modell für Gesprochenes schon da ist
+do {
+    let ablage = FileManager.default.temporaryDirectory.appendingPathComponent("sprache-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: ablage) }
+    let modell = ablage.appendingPathComponent("whisper/models--firma--faster-whisper-large-v3-turbo")
+    let stand = modell.appendingPathComponent("snapshots/abc")
+    pruefe(!Spracherkennung.vorhanden(in: ablage), "Ohne Ordner nicht da")
+    try FileManager.default.createDirectory(at: stand, withIntermediateDirectories: true)
+    try Data().write(to: stand.appendingPathComponent("config.json"))
+    pruefe(!Spracherkennung.vorhanden(in: ablage), "Abgebrochener Download zählt nicht")
+    try FileManager.default.createDirectory(at: modell.appendingPathComponent("blobs"), withIntermediateDirectories: true)
+    try Data("x".utf8).write(to: modell.appendingPathComponent("blobs/1"))
+    try FileManager.default.createSymbolicLink(atPath: stand.appendingPathComponent("model.bin").path, withDestinationPath: "../../blobs/1")
+    pruefe(Spracherkennung.vorhanden(in: ablage), "Vollständig geladen")
 }
 
 if fehler == 0 {

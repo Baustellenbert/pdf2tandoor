@@ -33,6 +33,13 @@ extension Ergebnis {
         if stellen(zu: stelle.hinweis).isEmpty { hinweisSetzen(stelle.hinweis, geprueft: true) }
         return true
     }
+
+    /// Die Zutat, um deren Menge oder Notiz es geht. nil, wenn das nicht eindeutig ist oder die Zahl in der Anleitung steht.
+    func zutat(zu stelle: Stelle) -> UUID? {
+        var probe = self
+        guard probe.beantworten(stelle, mit: stelle.neu) else { return nil }
+        return zip(recipe.steps.flatMap(\.ingredients), probe.recipe.steps.flatMap(\.ingredients)).first { $0 != $1 }?.0.id
+    }
 }
 
 extension Rezept {

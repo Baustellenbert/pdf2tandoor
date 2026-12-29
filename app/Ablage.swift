@@ -23,6 +23,7 @@ final class Ablage: ObservableObject {
             schlangeFortsetzen()
         }
     }
+    @Published private(set) var lmStudioStartet = false
     @Published private(set) var lmStudioAdresse = UserDefaults.standard.url(forKey: "lmStudioAdresse") ?? URL(string: LMStudio.standard)!
     private var geladen: Set<String> = []
     @Published var tagAuswahl: [TagGruppe] = []
@@ -32,6 +33,7 @@ final class Ablage: ObservableObject {
     @Published var kochbuch = Kochbuch.gemerkt { didSet { Kochbuch.merken(kochbuch) } }
     @Published var kochbuchOffen = false
     @Published var linkOffen = false
+    @Published var dateienOffen = false
     @Published var sendet = false
     @Published var gesendet: Importergebnis?
     @Published var bilderFrage: [URL]?
@@ -468,7 +470,7 @@ final class Ablage: ObservableObject {
     /// Für Links: Der Mac darf sich Zeit nehmen, darum das große Whisper-Modell.
     private var linkArgumente: [String] {
         let browser = VideoBrowser.gewaehlt
-        return ["--whisper", "large-v3-turbo", "--ablage", NachruestListe.ordner.path] + (browser == .keiner ? [] : ["--browser", browser.rawValue])
+        return ["--whisper", Spracherkennung.modell, "--ablage", NachruestListe.ordner.path] + (browser == .keiner ? [] : ["--browser", browser.rawValue])
     }
 
     // MARK: Beenden
@@ -512,9 +514,9 @@ final class Ablage: ObservableObject {
         if modellStand == .ohneModell, modelle.contains(where: { $0.schluessel == schluessel && $0.geeignet }) { return nil }
         return switch modellStand {
         case .bereit: nil
-        case .aus, .unbekannt: "LM Studio antwortet nicht unter \(lmStudioAdresse.absoluteString). Bitte dort den Server starten und erneut versuchen."
+        case .aus, .unbekannt: "LM Studio antwortet nicht unter \(lmStudioAdresse.absoluteString). Bitte dort den Server starten."
         case .zuAlt: "LM Studio ist zu alt. Die App braucht Version 0.4 oder neuer."
-        case .ohneModell: "Bitte links unten ein Modell wählen und erneut versuchen."
+        case .ohneModell: "Bitte links unten ein Modell wählen."
         }
     }
     /// Was die Engine braucht, um dasselbe Modell zu fragen.
@@ -563,13 +565,15 @@ final class Ablage: ObservableObject {
         return Task { await LMStudio.entladen(weg, adresse, frist: frist) }
     }
 
+    /// nil, wenn LM Studio nicht installiert ist.
+    var lmStudioProgramm: URL? { NSWorkspace.shared.urlForApplication(withBundleIdentifier: "ai.elementlabs.lmstudio") }
+
     func lmStudioStarten() {
-        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "ai.elementlabs.lmstudio") else {
-            meldung = "LM Studio wurde nicht gefunden. Du bekommst es auf lmstudio.ai."
-            return
-        }
+        guard !lmStudioStartet, let app = lmStudioProgramm else { return }
         NSWorkspace.shared.openApplication(at: app, configuration: .init())
+        lmStudioStartet = true
         Task {
+            defer { lmStudioStartet = false }
             let befehl = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".lmstudio/bin/lms")
             for versuch in 0..<30 {
                 try? await Task.sleep(for: .seconds(1))
