@@ -19,11 +19,11 @@ JPEG = _buffer.getvalue()
 
 
 def treffer(host, n=1):
-    return [{"titel": f"{host}{i}", "bild_url": f"https://{host}{i}/x", "quelle": host} for i in range(n)]
+    return [{"titel": f"{host}{i}", "bild_url": f"https://{host}{i}/x", "seite": f"https://{host}{i}/seite", "quelle": host} for i in range(n)]
 
 
 class Netzfehler(unittest.TestCase):
-    def suche(self, commons, openverse, tot=()):
+    def suche(self, commons, openverse, tot=(), ohne=()):
         self.geladen = []
 
         def fetch(url, *a, **k):
@@ -35,11 +35,15 @@ class Netzfehler(unittest.TestCase):
         with mock.patch.object(b.modell, "bereit", return_value={"eintrag": {"capabilities": {"vision": True}}}), \
                 mock.patch.multiple(b, search_terms=lambda *a: ["soup", "Suppe"], search_commons=mock.Mock(side_effect=commons),
                                  search_openverse=mock.Mock(side_effect=openverse), fetch=fetch, judge_web=lambda *a: (True, 4, "Suppe")):
-            return b.web_image("Suppe", "m", "h")
+            return b.web_image("Suppe", "m", "h", ohne=ohne)
 
     def test_ein_toter_bildserver(self):
         photo, source = self.suche(lambda t: treffer("c", 3), lambda t: [], tot=("c0",))
         self.assertTrue(photo)
+        self.assertEqual(source["titel"], "c1")
+
+    def test_abgelehnte_bilder_kommen_nicht_wieder(self):
+        _, source = self.suche(lambda t: treffer("c", 3), lambda t: [], ohne=["https://c0/seite"])
         self.assertEqual(source["titel"], "c1")
 
     def test_commons_weg_openverse_da(self):
@@ -89,6 +93,11 @@ class FuerDieApp(unittest.TestCase):
         (antwort,), _ = self.lauf(([], b.OhneNetz("[Errno 8] nodename nor servname")))
         self.assertEqual(antwort["fehler"], "netz")
         self.assertNotIn("Errno", antwort["grund"])
+
+    def test_abgelehnte_bilder_gehen_mit(self):
+        with mock.patch.object(b, "web_image", return_value=(None, "nichts")) as suche:
+            b.run_batch("m", "h", True, ['{"id": "1", "name": "Suppe", "ohne": ["https://c0/seite"]}'], io.StringIO())
+        self.assertEqual(suche.call_args.args[-1], ["https://c0/seite"])
 
     def test_abbruch_laesst_nur_gemeldete_modelle_liegen(self):
         antworten, geladen = self.lauf((["gemeldet"], b.OhneNetz("")), (["neu"], SystemExit()))
