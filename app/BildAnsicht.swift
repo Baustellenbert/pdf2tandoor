@@ -86,6 +86,8 @@ struct BildFeld: View {
     @State private var darueber = false
     @State private var vorschau: NSImage?
     @State private var fehler: String?
+    @State private var einschalten = false
+    @State private var voriges: (photo: String, quelle: BildQuelle?)?      // zuletzt entfernt, lässt sich zurückholen
 
     var body: some View {
         LabeledContent("Bild") {
@@ -111,21 +113,32 @@ struct BildFeld: View {
                 .frame(width: 240, height: 160)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay { if darueber { RoundedRectangle(cornerRadius: 8).stroke(Color.accentColor, lineWidth: 3) } }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(vorschau == nil ? "Kein Bild" : ergebnis.photo_source == nil ? "Bild des Rezepts" : "Bild des Rezepts, aus dem Netz")
+                .accessibilityAddTraits(.isImage)
                 if let quelle = ergebnis.photo_source { QuellenText(quelle: quelle) }
                 HStack {
                     Button("Bild wählen …") { waehlen = true }
                     Button("Einfügen", action: einfuegen).help("Ein kopiertes Bild oder eine kopierte Datei einfügen")
-                    if ergebnis.photo != nil {
-                        Button("Entfernen", role: .destructive) { ergebnis.bildSetzen(nil) }
-                    } else if bilder.imNetz {
-                        Button("Im Netz suchen") { bilder.suchen(ergebnis) }.disabled(bilder.sucht(ergebnis.id))
-                    }
+                    if ergebnis.photo != nil { Button("Entfernen", role: .destructive, action: entfernen) }
                 }
-                suchStand
-                if let fehler { Text(fehler).font(.caption).foregroundStyle(.red) }
+                HStack {
+                    if voriges != nil { Button("Voriges Bild zurückholen", action: zurueckholen) }
+                    Button(ergebnis.photo_source == nil ? "Im Netz suchen" : "Anderes Bild suchen", action: suchenOderFragen)
+                        .disabled(bilder.sucht(ergebnis.id))
+                        .help("Sucht mit dem Namen des Gerichts nach einem frei lizenzierten Bild. Ein vorhandenes lässt sich danach zurückholen.")
+                }
+                if ergebnis.photo == nil { suchStand }
+                if let fehler { HinweisText(fehler, art: .fehler).font(.caption) }
             }
         }
         .task(id: ergebnis.photo) { vorschau = ergebnis.vorschau }
+        .alert("Bildsuche im Netz einschalten?", isPresented: $einschalten) {
+            Button("Einschalten und suchen") { suchen() }
+            Button("Abbrechen", role: .cancel) {}
+        } message: {
+            Text("Die Suche ist ausgeschaltet. Eingeschaltet sucht die App auch für andere neue Rezepte ohne Bild. Nach außen geht nur der Name des Gerichts.")
+        }
         .onDrop(of: [.fileURL, .image], isTargeted: $darueber) { anbieter in
             Task { await uebernehmen(Bild.jpeg(aus: anbieter)) }
             return true
@@ -147,14 +160,38 @@ struct BildFeld: View {
         case .wartet?: Label("Bildsuche im Netz wartet", systemImage: "clock").font(.caption).foregroundStyle(.secondary)
         case .sucht?:
             HStack(spacing: 6) {
-                ProgressView().controlSize(.small)
+                ProgressView().controlSize(.small).accessibilityHidden(true)
                 Text("Sucht ein Bild im Netz …").font(.caption).foregroundStyle(.secondary)
                 Button("Abbrechen") { bilder.abbrechen(ergebnis.id) }.buttonStyle(.link).font(.caption)
             }
         case .nichts(let grund)?: Text("\(grund). Du kannst selbst ein Bild hinzufügen.").font(.caption).foregroundStyle(.secondary)
-        case .fehler(let text)?: Text(text).font(.caption).foregroundStyle(.orange)
+        case .fehler(let text)?: HinweisText(text).font(.caption)
         case nil: EmptyView()
         }
+    }
+
+    private func suchenOderFragen() {
+        // Vor der allerersten Suche fragt der BildSucher selbst, zweimal muss es nicht sein
+        if bilder.imNetz || !UserDefaults.standard.bool(forKey: "bildsuchHinweisGezeigt") { suchen() } else { einschalten = true }
+    }
+
+    private func suchen() {
+        fehler = nil
+        if ergebnis.photo != nil { entfernen() }        // sonst behielte der BildSucher das vorhandene
+        if !bilder.imNetz { bilder.imNetz = true }
+        bilder.suchen(ergebnis)
+    }
+
+    private func entfernen() {
+        voriges = ergebnis.photo.map { (photo: $0, quelle: ergebnis.photo_source) }
+        ergebnis.bildSetzen(nil)
+    }
+
+    private func zurueckholen() {
+        guard let zurueck = voriges else { return }
+        bilder.abbrechen(ergebnis.id)
+        entfernen()         // so lassen sich zwei Bilder hin und her vergleichen
+        (ergebnis.photo, ergebnis.photo_source) = (zurueck.photo, zurueck.quelle)
     }
 
     private func einfuegen() {
@@ -179,9 +216,10 @@ struct BildFeld: View {
 /// Titel, Urheber, Lizenz und Quelle eines Bildes aus dem Netz.
 struct QuellenText: View {
     let quelle: BildQuelle
+    var ausrichtung = HorizontalAlignment.trailing
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: 2) {
+        VStack(alignment: ausrichtung, spacing: 2) {
             Text("„\(quelle.titel)“ von \(quelle.urheber)").lineLimit(2)
             HStack(spacing: 4) {
                 if let url = quelle.lizenzURL { Link(quelle.lizenz, destination: url) } else { Text(quelle.lizenz) }
@@ -189,6 +227,8 @@ struct QuellenText: View {
                 if let url = quelle.seiteURL { Link(quelle.quelle, destination: url) } else { Text(quelle.quelle) }
             }
         }
-        .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.trailing).frame(maxWidth: 320, alignment: .trailing)
+        .font(.caption).foregroundStyle(.secondary)
+        .multilineTextAlignment(ausrichtung == .leading ? .leading : .trailing)
+        .frame(maxWidth: 320, alignment: Alignment(horizontal: ausrichtung, vertical: .center))
     }
 }

@@ -90,8 +90,8 @@ struct OpenverseAnsicht: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("So kommst du an die Zugangsdaten: Bei Openverse registrierst du die App mit einem Namen und deiner E-Mail-Adresse und bestätigst die Mail. Die Anleitung steht in der README unter „Openverse-Konto“. Die Zugangsdaten liegen im Schlüsselbund und gehen nur an api.openverse.org.")
                 Link("Openverse-Dokumentation öffnen", destination: URL(string: "https://api.openverse.org/v1/")!)
-                if let erfolg { Label(erfolg, systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
-                if let fehler { Label(fehler, systemImage: "xmark.octagon.fill").foregroundStyle(.red).textSelection(.enabled) }
+                if let erfolg { HinweisText(erfolg, art: .erfolg) }
+                if let fehler { HinweisText(fehler, art: .fehler).textSelection(.enabled) }
             }
             .font(.callout)
             .fixedSize(horizontal: false, vertical: true)
@@ -104,7 +104,7 @@ struct OpenverseAnsicht: View {
                     }
                 }
                 Spacer()
-                if prueft { ProgressView().controlSize(.small) }
+                if prueft { ProgressView().controlSize(.small).accessibilityLabel("Die Anmeldung wird geprüft") }
                 Button("Abbrechen") { schliessen() }.keyboardShortcut(.cancelAction)
                 Button("Anmelden") { anmelden() }
                     .keyboardShortcut(.defaultAction)
