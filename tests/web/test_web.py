@@ -302,6 +302,9 @@ class Lesen(Grundlage):
         gelesen = next(f for f in self.lm.fragen if "Inhalt des Dokuments" in f)
         self.assertIn("250 g Nudeln", gelesen)
         self.assertIn("3 EL Olivenöl", gelesen)
+        rezept = self.netz.get(f"/api/rezepte/{auftrag['id']}/{auftrag['rezepte'][0]['id']}").json()
+        self.assertIn("berichtigt", rezept)
+        self.assertNotIn("stellen", rezept)         # große Bildausschnitte gehören nicht in die Datenbank
 
     def test_video_wird_gelesen(self):
         """Ein echtes Video mit Ton und eingeblendetem Text. Nachgebaut sind Plattform, Whisper und Modell."""

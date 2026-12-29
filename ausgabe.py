@@ -55,6 +55,8 @@ def print_recipe(result):
             print(f"  Zu Schritt {step['order'] + 1}{': ' + step['name'] if step['name'] else ''}")
         for ingredient in step["ingredients"]:
             print(format_ingredient(ingredient))
+    for text in result.get("berichtigt", []):
+        print(f"  {text}")
     for hint in result["hints"]:
         print(f"  ! {hint}")
 

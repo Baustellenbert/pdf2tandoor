@@ -3,8 +3,13 @@ import difflib
 import re
 import unicodedata
 
-AMOUNT = (r"(?:\d+\s+\d+/\d+|\d+/\d+|\d+(?:[.,]\d+)?\s?[¼-¾⅐-⅞]?|[¼-¾⅐-⅞])"
-          r"(?:\s*(?:-|–|bis)\s*(?:\d+/\d+|\d+(?:[.,]\d+)?))?")
+NUMBER = r"(?:\d+\s+\d+[/⁄]\d+|\d+[/⁄]\d+|\d+(?:[.,]\d+)?\s?[¼-¾⅐-⅞]?|[¼-¾⅐-⅞])"
+AMOUNT = rf"{NUMBER}(?:\s*(?:-|–|bis)\s*{NUMBER})?"
+NUMBER_WORDS = {"ein": 1, "eine": 1, "einen": 1, "einem": 1, "einer": 1, "a": 1, "an": 1, "one": 1, "zwei": 2, "two": 2, "drei": 3, "three": 3,
+                "vier": 4, "four": 4, "fünf": 5, "five": 5, "sechs": 6, "six": 6, "sieben": 7, "seven": 7, "acht": 8, "eight": 8, "neun": 9,
+                "nine": 9, "zehn": 10, "ten": 10, "elf": 11, "zwölf": 12, "twelve": 12, "halb": 0.5, "halbe": 0.5, "halben": 0.5, "halber": 0.5,
+                "halbes": 0.5, "half": 0.5, "viertel": 0.25, "dreiviertel": 0.75, "anderthalb": 1.5, "eineinhalb": 1.5, "zweieinhalb": 2.5,
+                "dreieinhalb": 3.5, "hundert": 100}
 UNITS = (r"(?:kg|mg|ml|cl|dl|g|l|EL|TL|Prisen?|Bunde?|Dosen?|Pck\.?|Päckchen|Zehen?|Stck\.?|Stk\.?|Stücke?|Scheiben?|Tassen?|"
          r"Becher|Tropfen|Fl\.|Knollen?|Köpfe|Kopf|Gläser|Glas|Flaschen?|Tuben?|Msp\.?|Handvoll|Schuss|Spritzer|Zweige?|Stängel|Blätter|Blatt)(?![^\W\d_])")
 NOT_FOOD = r"\s*(?:°|%|min|Min|Minuten|Std|Stunden|Sek|cm|mm|Personen|Portionen|Uhr)"
@@ -56,6 +61,16 @@ def parse_amount(text):
                 return None, original
             amount += float(top) / float(bottom or 1)
     return round(amount, 4), original if m[2] else ""
+
+
+def number_word(word):
+    """"halbe" -> 0.5, "zwanzig" -> 20, None, wenn das Wort keine Zahl ist."""
+    from text_to_num import text2num
+    word = word.lower()
+    try:
+        return NUMBER_WORDS[word] if word in NUMBER_WORDS else text2num(word, "de")
+    except ValueError:
+        return None
 
 
 def written_out(line):

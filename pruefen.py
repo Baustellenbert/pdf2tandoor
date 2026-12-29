@@ -3,10 +3,16 @@
 Vor dem Lesen: gegenlesen() lässt jede Zeile eines Fotos vergrößert abschreiben und berichtigt verlesene Wörter.
 Danach: pruefen() nimmt Text aus dem Hintergrund heraus, ordnet die Zutaten den Schritten zu und die Zeiten ein.
 Das Modell schreibt dabei nichts neu: Jede Antwort wird mit dem gelesenen Text verglichen, Zahlen und Mengen bleiben immer,
-wie sie sind. Was sich ändert, steht in den Hinweisen. Scheitert eine Frage, bleibt das bisherige Ergebnis.
+wie sie sind. Was sich ändert, steht in den Hinweisen oder, wenn es nichts zu prüfen gibt, in "berichtigt".
+Scheitert eine Frage, bleibt das bisherige Ergebnis.
 """
 import difflib
 import re
+from dataclasses import dataclass
+
+from PIL import Image
+
+from zutaten import AMOUNT, number_word, parse_amount
 
 FREMD_PROMPT = """Auf dem Foto ist das Rezept „{name}“ aus einem Kochbuch. Eine Texterkennung hat auch die folgenden Texte gefunden.
 Steht der Text in der Zutatenliste dieses Rezepts? "nein", wenn er woanders steht, z. B. auf einer Tischdecke, einer Landkarte,
@@ -62,7 +68,19 @@ STR = {"type": "string"}
 JA_NEIN = {"type": "string", "enum": ["ja", "nein"]}
 BRUCH = "[¼-¾⅐-⅞]"
 RAND = ".,;:!?()„“\"'"
-ZEIT = re.compile(r"(?i)(?<![\d,.])(\d+(?:[.,]\d+)?|½|\d+\s*½)(?:\s*(?:-|–|bis)\s*(\d+(?:[.,]\d+)?))?\s*(min\b|minuten?\b|std\b|stunden?\b)")
+# "20-25 Min.", "1 1/2 Stunden", "eine halbe Stunde", "Viertelstunde". Ob das Wort davor eine Zahl ist, klärt _minuten()
+ZEIT = re.compile(rf"(?i)(?<!\d)(?<!\d[.,/⁄])({AMOUNT}|\b(?:eine[rnms]?\s+)?[^\W\d_]+)\s*(min\b|minuten?\b|std\b|stunden?\b)")
+STELLE_BREIT = 900      # Pixel, so breit ist der Bildausschnitt zu einer unsicheren Zahl höchstens
+
+
+@dataclass
+class Fund:
+    """Was beim Gegenlesen auffiel: ein verlesenes Wort, eine unsichere Zahl oder dass es gescheitert ist."""
+    art: str                            # "wort", "zahl" oder "fehler"
+    alt: str = ""
+    neu: str = ""
+    zeile: str = ""
+    stelle: Image.Image | None = None   # der Ausschnitt zu einer unsicheren Zahl
 
 
 def nummerierte_liste(anzahl, **felder):
@@ -117,7 +135,7 @@ def gegenlesen(bild, kaesten, als_base64, fragen, funde, fehler):
     """Lässt das Modell jede Zeile der Texterkennung vergrößert abschreiben und berichtigt verlesene Wörter.
 
     Es erfährt nicht, was die Texterkennung gelesen hat, sonst schreibt es die Fehler mit ab. kaesten: (links, unten, rechts, oben,
-    Text) in Bildanteilen. Funde landen in funde: ("wort" oder "zahl", falsch, richtig)."""
+    Text) in Bildanteilen. In funde landet, was dabei auffiel, als Fund."""
     ergebnis = list(kaesten)
     for k, (links, unten, rechts, oben, text) in enumerate(kaesten):
         if not re.search(r"[^\W\d_]{3}", text):
@@ -131,26 +149,29 @@ def gegenlesen(bild, kaesten, als_base64, fragen, funde, fehler):
         try:
             antwort = fragen(ZEILE_PROMPT, {"type": "object", "properties": {"text": STR}, "required": ["text"]}, [als_base64(stelle)])
         except fehler:
-            funde.append(("fehler", "", ""))
+            funde.append(Fund("fehler"))
             break
         neu, woerter, zahlen = berichtigen(text, antwort["text"])
         ergebnis[k] = (links, unten, rechts, oben, neu)
-        funde += [("wort", *w) for w in woerter] + [("zahl", *z) for z in zahlen]
+        if zahlen:
+            stelle.thumbnail((STELLE_BREIT, STELLE_BREIT))
+        funde += [Fund("wort", *w) for w in woerter] + [Fund("zahl", *z, neu, stelle) for z in zahlen]
     return ergebnis
 
 
-def hinweise_zum_lesen(raw, funde):
-    """Hinweise zu den Funden, die dieses Rezept betreffen."""
+def hinweise_zum_lesen(raw, funde, als_base64):
+    """Was von den Funden dieses Rezept betrifft: (Hinweise, was berichtigt ist, Bildausschnitte zu unsicheren Zahlen)."""
     text = "\n".join([raw["name"], raw["beschreibung"], *(i["zeile"] for i in raw["zutaten"]), *(s["anweisung"] for s in raw["schritte"])])
-    hinweise = []
-    for art, alt, neu in funde:
-        if art == "fehler":
+    hinweise, berichtigt, stellen = [], [], []
+    for fund in funde:
+        if fund.art == "fehler":
             hinweise.append("Das Gegenlesen am Foto ist gescheitert, bitte auf Lesefehler prüfen")
-        elif art == "wort" and _wort(neu).search(text):
-            hinweise.append(f"Lesefehler berichtigt: „{alt}“ zu „{neu}“")
-        elif art == "zahl" and _wort(alt).search(text):
-            hinweise.append(f"Zahl bitte prüfen: „{alt}“ könnte auch „{neu}“ heißen")
-    return list(dict.fromkeys(hinweise))
+        elif fund.art == "wort" and _wort(fund.neu).search(text):
+            berichtigt.append(f"Lesefehler berichtigt: „{fund.alt}“ zu „{fund.neu}“")
+        elif fund.art == "zahl" and _wort(fund.alt).search(text):
+            hinweise.append(f"Zahl bitte prüfen: „{fund.alt}“ könnte auch „{fund.neu}“ heißen")
+            stellen.append({"hinweis": hinweise[-1], "alt": fund.alt, "neu": fund.neu, "zeile": fund.zeile, "bild": als_base64(fund.stelle)})
+    return list(dict.fromkeys(hinweise)), list(dict.fromkeys(berichtigt)), stellen
 
 
 def _wort(wort):
@@ -258,33 +279,39 @@ def _zuordnen(raw, fragen, stichwort):
 
 
 def _minuten(treffer):
-    text = (treffer[2] or treffer[1]).replace(",", ".")
-    zahl = float(re.sub(r"\s*½", "", text) or 0) + (0.5 if "½" in text else 0)
-    return round(zahl * (60 if treffer[3].lower().startswith("st") else 1))
+    """Die Dauer einer Fundstelle von ZEIT, bei "20 bis 25 Minuten" die längere. None, wenn das Wort davor keine Zahl ist: "wenige Minuten"."""
+    text = treffer[1].lower()
+    zahl, bereich = parse_amount(text)
+    if zahl is not None and bereich:
+        zahl = parse_amount(re.split("-|–|bis", text)[-1])[0]
+    if zahl is None:        # "eine halbe", "eine gute", "zwanzig"
+        zahl = next((z for z in map(number_word, reversed(text.split())) if z), None)
+    return None if zahl is None else round(zahl * (60 if treffer[2].lower().startswith("st") else 1))
 
 
 def _zeiten(raw, fragen):
     """Rechnet Arbeits- und Wartezeit aus den Zeitangaben der Schritte aus. Das Modell sagt nur, welche wozu zählt."""
-    funde = [(s["anweisung"], m) for s in raw["schritte"] for m in ZEIT.finditer(s["anweisung"])]
+    texte = [" ".join(s["anweisung"].split()) for s in raw["schritte"]]
+    funde = [(minuten, f"{m[0]} (in: „{text[max(0, m.start() - 60):m.end() + 40].strip()}“)")
+             for text in texte for m in ZEIT.finditer(text) if (minuten := _minuten(m)) is not None]
     if not funde:
         return
-    stellen = "\n".join(f"{n}. {' '.join(m[0].split())} (in: „{' '.join(text[max(0, m.start() - 60):m.end() + 40].split())}“)"
-                        for n, (text, m) in enumerate(funde, 1))
+    stellen = "\n".join(f"{n}. {stelle}" for n, (_, stelle) in enumerate(funde, 1))
     prompt = ZEIT_PROMPT.format(name=raw["name"], schritte=_nummeriert(raw), zeiten=stellen)
     antwort = nach_nummer(fragen(prompt, nummerierte_liste(len(funde), art={"type": "string", "enum": ["warten", "arbeiten", "enthalten"]}), ()), len(funde))
     if len(antwort) == len(funde):
-        summe = {art: sum(_minuten(m) for n, (_, m) in enumerate(funde, 1) if antwort[n]["art"] == art) for art in ("warten", "arbeiten")}
+        summe = {art: sum(minuten for n, (minuten, _) in enumerate(funde, 1) if antwort[n]["art"] == art) for art in ("warten", "arbeiten")}
         raw["wartezeit_min"], raw["arbeitszeit_min"] = summe["warten"], summe["arbeiten"]
 
 
 def pruefen(raw, quelle, bilder, nachgetragen, zeiten_gedruckt, fragen, stichwort, fehler, foto=False):
-    """Prüft ein Rezept, ändert es an Ort und Stelle und gibt Hinweise zurück.
+    """Prüft ein Rezept, ändert es an Ort und Stelle und gibt (Hinweise, was ohne Rückfrage berichtigt ist) zurück.
 
     quelle: der gelesene Text, "" wenn darin mehrere Rezepte stehen. bilder: Seitenbilder als Base64, leer bei Text aus einem PDF.
     foto: ob die Quelle ein Foto ist. fragen(prompt, schema, bilder) stellt dem Modell eine Frage, fehler ist die Ausnahme, die es dabei gibt."""
-    hinweise = fremde_schritte(raw, quelle)
+    hinweise, berichtigt = fremde_schritte(raw, quelle), []
     if foto:
-        hinweise += fremde_beschreibung(raw, quelle)
+        berichtigt = fremde_beschreibung(raw, quelle)
         try:
             hinweise += _verdeckte_woerter(raw, quelle, fragen)
         except fehler:
@@ -304,4 +331,4 @@ def pruefen(raw, quelle, bilder, nachgetragen, zeiten_gedruckt, fragen, stichwor
             _zeiten(raw, fragen)
     except fehler:
         hinweise.append("Zeiten ließen sich nicht prüfen")
-    return hinweise
+    return hinweise, berichtigt

@@ -9,25 +9,45 @@ import json
 import os
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 ADRESSE = "http://localhost:1234"
 KONTEXT = 16384            # so viel braucht ein Durchgang: Anweisung, Rezeptseiten und Antwort
 
 
 class RezeptFehler(Exception):
-    """Fehler, der dem Nutzer ohne Traceback gezeigt wird."""
+    """Fehler, der dem Nutzer ohne Traceback gezeigt wird. An art erkennt die Mac-App, was sie dazu anbieten kann."""
+    art = None
+
+
+class KeinRezept(RezeptFehler):
+    """In der Quelle steht kein Rezept oder kein lesbarer Text."""
+    art = "kein_rezept"
+
+
+class KeinInternet(RezeptFehler):
+    """Die Quelle ist nicht erreichbar."""
+    art = "netz"
+
+
+class AnmeldungNoetig(RezeptFehler):
+    """Die Plattform zeigt das Video nur angemeldeten Nutzern."""
+    art = "anmeldung"
 
 
 class ModellFehler(RezeptFehler):
     """LM Studio antwortet nicht oder nicht brauchbar."""
+    art = "modell"
 
 
 class ZuLang(ModellFehler):
     """Der Text oder die Antwort passt nicht ins Kontextfenster."""
+    art = None
 
 
 _BEREIT = {}        # (Adresse, Modell) -> {"id", "kontext", "eintrag"}, einmal je Programmlauf geprüft
 GELADEN = []        # Instanzen, die dieses Programm geladen hat und die am Ende wieder aus dem Speicher dürfen
+beim_laden = None   # wird aufgerufen, sobald GELADEN gewachsen ist: Die Mac-App muss davon wissen, auch wenn die Engine danach abbricht
 
 
 def _wurzel(host):
@@ -93,6 +113,29 @@ def aussuchen(host):
     raise ModellFehler("Bitte ein Modell wählen, mit --modell und einem von diesen Namen: " + ", ".join(m["key"] for m in liste))
 
 
+def unterbrechbar(arbeit, bei_abbruch):
+    """Lässt arbeit() in einem eigenen Faden laufen und wartet darauf. Soll das Programm vorher enden (SIGTERM, Strg-C),
+    kommt erst noch bei_abbruch(auftrag) dran."""
+    with ThreadPoolExecutor(1) as faden:
+        auftrag = faden.submit(arbeit)
+        try:
+            return auftrag.result()
+        except (SystemExit, KeyboardInterrupt):
+            bei_abbruch(auftrag)
+            raise
+
+
+def _laden(model, host, kontext):
+    """Lädt das Modell und gibt den Namen der Instanz zurück."""
+    def wieder_entladen(auftrag):       # LM Studio lädt weiter, auch wenn niemand mehr wartet
+        try:
+            entladen(auftrag.result(), host)
+        except ModellFehler:
+            pass
+    daten = {"model": model, "context_length": kontext}
+    return unterbrechbar(lambda: _anfrage(host, "/api/v1/models/load", daten, timeout=900).get("instance_id") or model, wieder_entladen)
+
+
 def bereit(model, host, kontext=KONTEXT):
     """Sorgt dafür, dass das Modell mit genug Kontext geladen ist, und gibt {"id", "kontext", "eintrag"} zurück."""
     bekannt = _BEREIT.get((host, model))
@@ -114,9 +157,10 @@ def bereit(model, host, kontext=KONTEXT):
         for ident, _ in instanzen:       # sonst läge das Modell doppelt im Speicher
             entladen(ident, host)
         aufraeumen(host)                    # und ein anderes, das dieses Programm geladen hat, bliebe daneben liegen
-        antwort = _anfrage(host, "/api/v1/models/load", {"model": model, "context_length": kontext}, timeout=900)
-        passend = (antwort.get("instance_id") or model, kontext)
+        passend = (_laden(model, host, kontext), kontext)
         GELADEN.append(passend[0])
+        if beim_laden:
+            beim_laden()
     _BEREIT[(host, model)] = {"id": passend[0], "kontext": passend[1], "eintrag": eintrag}
     return _BEREIT[(host, model)]
 
@@ -129,9 +173,9 @@ def entladen(ident, host):
         del _BEREIT[schluessel]
 
 
-def aufraeumen(host):
+def aufraeumen(host, behalten=()):
     """Nimmt aus dem Speicher, was dieses Programm geladen hat."""
-    for ident in list(GELADEN):
+    for ident in [i for i in GELADEN if i not in behalten]:
         try:
             entladen(ident, host)
         except ModellFehler:

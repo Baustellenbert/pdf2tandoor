@@ -13,7 +13,7 @@ import auswertung
 import bilder
 import links
 import netz
-from modell import RezeptFehler
+from modell import KeinInternet, KeinRezept, RezeptFehler
 from zutaten import written_out
 
 BROWSER = {"User-Agent": "Mozilla/5.0 (compatible; Rezept-Import)"}
@@ -41,7 +41,9 @@ def lesen(link, versuche=2):
     name = links.host(link).removeprefix("www.")
     try:
         html = netz.fetch(link, MAX_SEITE, versuche, BROWSER).decode(errors="replace")
-    except (netz.OhneNetz, netz.QuelleFehler) as e:
+    except netz.OhneNetz:
+        raise KeinInternet(f"Keine Verbindung zu {name}. Prüf, ob du im Internet bist und der Link stimmt, und versuch es dann noch einmal.")
+    except netz.QuelleFehler as e:
         raise RezeptFehler(f"Die Seite {name} lässt sich nicht laden: {e}")
     try:
         inhalt = scrape_html(html, org_url=link, supported_only=False)
@@ -49,7 +51,7 @@ def lesen(link, versuche=2):
         inhalt = None
     zutaten, schritte = _feld(inhalt, "ingredients", []), _feld(inhalt, "instructions_list", [])
     if not zutaten or not schritte:
-        raise RezeptFehler(f"Auf der Seite von {name} steht kein lesbares Rezept. Ein Bildschirmfoto oder PDF davon geht auch.")
+        raise KeinRezept(f"Auf der Seite von {name} steht kein lesbares Rezept. Siehst du dort eins, mach ein Bildschirmfoto davon und füge es ein.")
     titel = _feld(inhalt, "title", "Rezept")
     angaben = _angaben(inhalt)
     gruppen = [(g.purpose, g.ingredients) for g in _feld(inhalt, "ingredient_groups", [])] or [(None, zutaten)]

@@ -77,10 +77,18 @@ class Zweifel(unittest.TestCase):
 
 class Fehlertexte(unittest.TestCase):
     def test_verstaendlich(self):
-        self.assertIn("Cookies", v.ladefehler("ERROR: [Instagram] abc: Requested content is not available, rate-limit reached or login required"))
-        self.assertIn("Cookies", v.ladefehler("ERROR: [youtube] abc: Sign in to confirm you’re not a bot"))
-        self.assertIn("privat", v.ladefehler("ERROR: [youtube] abc: Private video"))
-        self.assertIn("Kaputt", v.ladefehler("WARNING: x\nERROR: [TikTok] 12: Kaputt"))
+        for meldung, art, text in (
+                ("ERROR: [Instagram] abc: Requested content is not available, rate-limit reached or login required", "anmeldung", "deine Anmeldung"),
+                ("ERROR: [youtube] abc: Sign in to confirm you’re not a bot", "anmeldung", "angemeldet"),
+                ("ERROR: [Instagram] abc: Unable to download webpage: Failed to perform, curl: (6) Could not resolve host: www.instagram.com "
+                 "(caused by TransportError('Failed to perform, curl: (6) Could not resolve host'))", "netz", "im Internet"),
+                ("ERROR: [youtube] abc: Unable to download API page: HTTP Error 404: Not Found (caused by <HTTPError 404: Not Found>)", None, "gelöscht"),
+                ("ERROR: [youtube] abc: Private video", None, "privat"),
+                ("WARNING: x\nERROR: [TikTok] 12: Kaputt", None, "Kaputt")):
+            with self.subTest(meldung):
+                fehler = v.ladefehler(meldung)
+                self.assertEqual(fehler.art, art)
+                self.assertIn(text, str(fehler))
 
 
 class Umgebung(unittest.TestCase):

@@ -632,14 +632,19 @@ def run_batch(model, host, use_openverse, lines, out, verbose=False):
             continue
         job = json.loads(line)
         answer = {"id": job["id"], "bild": None, "quelle": None, "grund": "", "fehler": "", "anmeldung": ""}
+        reported = list(modell.GELADEN)
         try:
             photo, info = web_image(job["name"], model, host, use_openverse, state, log)
             if photo:
                 answer["bild"], answer["quelle"] = base64.b64encode(photo).decode(), info
             else:
                 answer["grund"] = info
+        except SystemExit:      # von einem eben erst geladenen Modell erführe die App nichts mehr
+            modell.aufraeumen(host, reported)
+            raise
         except OhneNetz as e:
-            answer["fehler"], answer["grund"] = "netz", f"Keine Verbindung zu den Bildquellen ({e})"
+            log(str(e))
+            answer["fehler"], answer["grund"] = "netz", "Keine Verbindung zu den Bildquellen. Prüf, ob du im Internet bist."
         except ModellFehler as e:
             answer["fehler"], answer["grund"] = "modell", str(e)
         except QuelleFehler as e:

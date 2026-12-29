@@ -82,6 +82,7 @@ class Arbeiter(threading.Thread):
             return 0
         rezepte = []
         for ergebnis in ergebnisse:
+            ergebnis.pop("stellen", None)       # Bildausschnitte zeigt nur die Mac-App, hier machten sie jede Abfrage der Liste langsam
             foto, eintrag = ergebnis.pop("photo"), {**ergebnis, "id": uuid.uuid4().hex, "bild": 0, "versand": None,
                                                     "kochbuch": auftrag["optionen"].get("kochbuch"), "schon_da": self.schon_da(ergebnis["recipe"]["name"])}
             if foto:
@@ -120,7 +121,7 @@ class Arbeiter(threading.Thread):
     def lesen(self, auftrag):
         kennung, ordner = auftrag["id"], self.speicher.pfad(auftrag["id"])
 
-        def melden(text):
+        def melden(text, anteil=None):      # wie viele MB geladen sind, steht auch im Text
             self.speicher.setzen(kennung, meldung=text)
 
         name = auftrag["optionen"].get("modell") or self.modell()

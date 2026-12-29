@@ -8,6 +8,7 @@ import links
 import modell
 import videos
 import webseiten
+from modell import KeinRezept
 
 
 @dataclass
@@ -23,9 +24,13 @@ class Optionen:
     aktualisieren: bool = True              # yt-dlp einmal am Tag erneuern
 
 
-def auswerten(quelle, optionen, melden=lambda text: None):
-    """quelle ist ein Link oder eine Liste zusammengehöriger Dateien. Rückgabe wie auswertung.process(), dazu, welches Modell gelesen hat."""
-    return [{**ergebnis, "modell": optionen.modell} for ergebnis in _lesen(quelle, optionen, melden)]
+def auswerten(quelle, optionen, melden=lambda text, anteil=None: None):
+    """quelle ist ein Link oder eine Liste zusammengehöriger Dateien. Rückgabe wie auswertung.process(), dazu, welches Modell gelesen hat.
+    melden(Text, Anteil) erfährt, was gerade geschieht. Der Anteil (0 bis 1) steht nur bei längeren Downloads dabei."""
+    ergebnisse = _lesen(quelle, optionen, melden)
+    if not ergebnisse:
+        raise KeinRezept("Kein Rezept gefunden")
+    return [{**ergebnis, "modell": optionen.modell} for ergebnis in ergebnisse]
 
 
 def _lesen(quelle, optionen, melden):
