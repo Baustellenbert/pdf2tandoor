@@ -49,7 +49,7 @@ Am besten baut man sie auf dem Mac, auf dem sie laufen soll: Auf einem Mac mit �
 3. Rezepte durchsehen, vor allem die mit dem orangen Dreieck. Alle Felder lassen sich ändern, auch die Tags. Über das Menü an jeder Zutat (…) kommt sie in einen anderen Schritt oder an eine andere Stelle.
 4. „An Tandoor senden“ importiert alle Rezepte direkt, die noch nicht dort sind.
 
-Pro Rezept aus einem PDF mit Text dauert es etwa 1 bis 2 Minuten, bei Fotos und Scans etwa 2 bis 4 je Seite. Dort liest das Modell jede Zeile am Foto gegen, wenn es Bildverständnis hat, und berichtigt verlesene Wörter. Berichtigungen und unsichere Zahlen stehen in den Hinweisen. Die Bildersuche läuft danach im Hintergrund weiter.
+Pro Rezept aus einem PDF mit Text dauert es etwa 1 bis 2 Minuten, bei Fotos und Scans etwa 2 bis 4 je Seite. Dort liest das Modell jede Zeile am Foto gegen, wenn es Bildverständnis hat, und berichtigt verlesene Wörter. Was sie berichtigt hat, steht beim Rezept. Bei unsicheren Zahlen siehst du den Ausschnitt aus dem Foto und wählst die richtige. Die Bildersuche läuft danach im Hintergrund weiter.
 
 Die Liste bleibt nach dem Beenden erhalten, auch mit deinen Änderungen. Was noch nicht gelesen war, liest die App beim nächsten Start weiter. Beim Start verschwinden nur Einträge, die ganz in Tandoor angekommen sind. Die Daten liegen samt Kopien der Originale in `~/Library/Application Support/local.rezept2tandoor/liste/` und werden gelöscht, sobald du einen Eintrag entfernst.
 
@@ -91,11 +91,19 @@ Ist ein Rezept schlecht gelesen, geht es über „Mit anderem Modell lesen“ no
 **Nährwerte ergänzen.** Tandoor rechnet Nährwerte selbst aus, wenn sie bei den Zutaten stehen, und kann sie aus der [Datenbank des US-Landwirtschaftsministeriums](https://fdc.nal.usda.gov) holen. Die App nimmt dir die Handarbeit ab: „Fehlendes ergänzen“ sucht zu jeder Zutat ohne Werte den passenden Eintrag und schätzt mit dem Modell, was ein Stück oder ein Esslöffel wiegt. Du siehst beides, kannst es ändern und trägst es erst dann ein.
 
 - Die Nährwerte kommen aus der Datenbank, nie vom Modell. Nur die Gewichte sind geschätzt.
-- Zutaten, die schon Nährwerte haben, bleiben unberührt, auch wenn nur ein Teil eingetragen ist.
+- Zutaten, die schon Nährwerte haben, bekommen keine neuen, auch wenn nur ein Teil eingetragen ist.
+- **Alles gilt je 100 g.** Tandoor kennt je Zutat nur eine Bezugsmenge für Preis und Nährwerte zusammen. Gilt bei dir etwas je Stück oder Packung, zeigt die App die Umrechnung vorher und nachher: 0,30 € je Zwiebel werden bei 80 g zu 0,375 € je 100 g, ein Rezept mit einer Zwiebel kostet weiter 0,30 €. Umgerechnet wird nur, was du bestätigst. Ohne Bestätigung oder ohne Gewicht bleibt die Zutat, wie sie ist.
+- Damit Tandoor mit „3 Eier“ rechnen kann, trägt die App ein, was ein Stück wiegt. Fehlt im Rezept die Einheit, setzt sie dort „Stück“ ein.
 - Fehlen in Tandoor die Nährwertarten Kalorien, Fett, Kohlenhydrate oder Eiweiß, legt die App sie dabei an.
 - Die Angaben hängen in Tandoor an der Zutat und gelten damit für alle Rezepte, in denen sie vorkommt.
 - **Schlüssel:** Ohne eigenen Schlüssel erlaubt die Datenbank nur etwa 30 Anfragen in der Stunde, das reicht für ein bis zwei Rezepte. Einen kostenlosen gibt es unter [fdc.nal.usda.gov/api-key-signup](https://fdc.nal.usda.gov/api-key-signup). Er gehört als Umgebungsvariable `FDC_API_KEY` in den Stack von **Tandoor**, nicht in diese App.
 - An die Datenbank gehen nur die Namen der Zutaten auf Englisch. Die Anfrage stellt dein Tandoor-Server.
+
+**Einzahl und Mehrzahl.** Tandoor führt zu jeder Zutat und Einheit eine Mehrzahl und ordnet damit „2 Zwiebeln“ der Zutat „Zwiebel“ zu. Oft ist das Feld leer, dann entstehen zwei Zutaten.
+
+- Neue Rezepte sendet die App gleich mit beiden Formen. Kennt dein Tandoor nur „Zwiebeln“, nimmt sie diese Zutat.
+- Für vorhandene Zutaten und Einheiten schlägt die App fehlende Mehrzahlen vor. Eingetragen wird, was du auswählst.
+- Gibt es beide Formen schon als eigene Einträge, lassen sie sich einzeln zusammenführen. **Das lässt sich nicht rückgängig machen.** Hätte der Eintrag, der wegfällt, Angaben, die dem anderen fehlen, führt die App die beiden nicht zusammen und sagt, was vorher nachzutragen ist.
 
 ### Modell wählen
 
