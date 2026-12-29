@@ -178,20 +178,21 @@ Token und Passwörter ersetzt die App darin durch „…“. Sieh die Datei trot
 
 ## Grenzen
 
-**Geprüft** mit Version 1.5 auf einem Mac mini (M4 Pro) mit macOS 27.3:
+**Geprüft** mit Version 1.6 auf einem Mac mini (M4 Pro) mit macOS 27.3:
 
 - Bau aus einem frischen Klon mit eigenem `BAU`. Die fertige App ist etwa 530 MB groß, weil sie ihr eigenes Python mitbringt.
 - Die Swift-Tests und die Python-Tests mit dem Python der App.
-- Lesen mit LM Studio und Gemma 4 12B: ein YouTube Short, ein TikTok, eine Rezeptseite und ein Instagram-Reel ohne Rezept. Short, TikTok und Rezeptseite auch mit Qwen 3.5 4B.
-- Die App startet und läuft.
+- Lesen mit LM Studio und Gemma 4 12B: ein eingefügter Rezepttext, ein unscharfes und schiefes Foto, ein YouTube Short und ein TikTok samt Download der Spracherkennung. Mit Version 1.5 auch eine Rezeptseite und ein Instagram-Reel ohne Rezept, Short, TikTok und Rezeptseite dazu mit Qwen 3.5 4B.
+- Das Ersetzen von Version 1.5 in „Programme“. Die App startet von dort und läuft.
+
+Zwei Fehler, die beim Rezepttext auffielen (eine Zutat im falschen Schritt, eine fehlende Backzeit), sind danach behoben. Das ist mit Gemmas echten Antworten getestet, die App selbst ist damit noch nicht neu gebaut.
 
 **Nicht geprüft:**
 
-- **Die Oberfläche von Version 1.6.** Sie ist bisher nur unter Linux gegen nachgebaute Schnittstellen von macOS geprüft, nicht mit dem Compiler von Apple und nicht von Hand. Das betrifft vor allem Einfügen mit ⌘V, Fotos und Scans vom iPhone, Entfernen mit ⌘Z, das Beenden, die Einstellungen und das Archiv. Die Swift-Tests ohne Oberfläche laufen unter Linux durch.
+- **Die Fenster von Version 1.6 von Hand.** Das betrifft vor allem Einfügen mit ⌘V, Fotos und Scans vom iPhone, Entfernen mit ⌘Z, das Beenden, die Einstellungen und das Archiv.
 - **Ein Instagram-Reel mit Rezept.** Das getestete wurde geladen und richtig als „kein Rezept“ erkannt.
 - **Die neuen Fenster von Hand**, also „Rezepte in Tandoor prüfen“, Dubletten und Neulesen in der App. Ihre Funktionen sind über die Engine an einem Tandoor 2.7.9 getestet, die Datenbank für Nährwerte war dabei nachgebaut.
 - **Intel-Macs.**
 - **Ältere macOS-Versionen.** Das Skript setzt das Mindestsystem auf macOS 14.0. Ob die App auf macOS 14 bis 26 läuft, ist nicht geprüft. Baue sie am besten auf dem Mac, auf dem sie laufen soll.
 - **Einen frischen Mac ohne Vorinstallation.** Der Testmac hatte die Command Line Tools und LM Studio schon.
-- **Der erste Start aus „Programme“.** Ich habe die App aus dem Bauordner gestartet, nicht nach dem Verschieben.
 - **Die Schlüsselbund-Abfrage nach einem Update.** Ich habe sie nicht gesehen.

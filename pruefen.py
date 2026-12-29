@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 from PIL import Image
 
-from zutaten import AMOUNT, number_word, parse_amount
+from zutaten import AMOUNT, is_part, number_word, parse_amount, stems
 
 FREMD_PROMPT = """Auf dem Foto ist das Rezept „{name}“ aus einem Kochbuch. Eine Texterkennung hat auch die folgenden Texte gefunden.
 Steht der Text in der Zutatenliste dieses Rezepts? "nein", wenn er woanders steht, z. B. auf einer Tischdecke, einer Landkarte,
@@ -55,6 +55,7 @@ ZEIT_PROMPT = """In diesem Rezept stehen Zeitangaben. Bestimme für jede, was si
 - "arbeiten": Der Koch ist die ganze Zeit beschäftigt, z. B. rühren, kneten, schlagen.
 - "enthalten": Die Zeit zählt nicht extra, weil sie in einer anderen enthalten ist oder nur eine andere Möglichkeit nennt,
   z. B. "nach 15 Minuten abdecken" während des Backens.
+- "tipp": Haltbarkeit oder ein Tipp, der zur Zubereitung nicht nötig ist, z. B. "hält sich 24 Stunden im Kühlschrank".
 
 Rezept: {name}
 
@@ -64,6 +65,7 @@ Zeitangaben:
 {zeiten}
 """
 
+ZEIT_ARTEN = ["warten", "arbeiten", "enthalten", "tipp"]
 STR = {"type": "string"}
 JA_NEIN = {"type": "string", "enum": ["ja", "nein"]}
 BRUCH = "[¼-¾⅐-⅞]"
@@ -264,9 +266,17 @@ def _nummeriert(raw):
     return "\n".join(f"{n}. {s['titel'] + ': ' if s['titel'].strip() else ''}{' '.join(s['anweisung'].split())}" for n, s in enumerate(raw["schritte"], 1))
 
 
+def _verrutscht(stelle, name, alle):
+    """Zitiert die Antwort zu einer Zutat nur eine andere? Dann hat sich das Modell beim Nummerieren verzählt."""
+    gelesen, eigene = stems(stelle), stems(name, nouns=True)
+    andere = set().union(*(stems(n, nouns=True) for n in alle)) - eigene
+    return bool(gelesen & andere) and not any(g == e or is_part(g, e) or is_part(e, g) for g in gelesen for e in eigene)
+
+
 def _zuordnen(raw, fragen, stichwort):
     """Fragt für jede Zutat nach dem Schritt und merkt ihn unter "schritt" (ab 0). Nennt der gewählte Schritt die Zutat nicht,
-    ein anderer aber schon, gilt der andere: stichwort(raw) gibt je Zutat die Schritte zurück, die sie nennen."""
+    ein anderer aber schon, gilt der andere: stichwort(raw) gibt je Zutat die Schritte zurück, die sie nennen. Dasselbe gilt,
+    wenn die Antwort zu einer anderen Zutat gehört."""
     zutaten, anzahl = raw["zutaten"], len(raw["schritte"])
     liste = "\n".join(f"{n}. [{i['gruppe'].strip(' :') or 'ohne Gruppe'}] {i['name']}" for n, i in enumerate(zutaten, 1))
     prompt = SCHRITT_PROMPT.format(name=raw["name"], schritte=_nummeriert(raw), zutaten=liste)
@@ -275,7 +285,8 @@ def _zuordnen(raw, fragen, stichwort):
     if len(antwort) == len(zutaten) and all(1 <= e["schritt"] <= anzahl for e in antwort.values()):
         for (n, item), genannt in zip(enumerate(zutaten, 1), stichwort(raw)):
             wahl = antwort[n]["schritt"] - 1
-            item["schritt"] = wahl if wahl in genannt or not genannt else genannt[0]
+            passt = wahl in genannt and not _verrutscht(antwort[n]["stelle"], item["name"], [z["name"] for z in zutaten])
+            item["schritt"] = wahl if passt or not genannt else genannt[0]
 
 
 def _minuten(treffer):
@@ -290,17 +301,23 @@ def _minuten(treffer):
 
 
 def _zeiten(raw, fragen):
-    """Rechnet Arbeits- und Wartezeit aus den Zeitangaben der Schritte aus. Das Modell sagt nur, welche wozu zählt."""
+    """Rechnet Arbeits- und Wartezeit aus den Zeitangaben der Schritte aus. Das Modell sagt nur, welche wozu zählt.
+    "Enthalten" gilt nur, wenn derselbe Schritt noch eine Zeit nennt oder ein anderer eine längere. Sonst ist es Wartezeit."""
     texte = [" ".join(s["anweisung"].split()) for s in raw["schritte"]]
-    funde = [(minuten, f"{m[0]} (in: „{text[max(0, m.start() - 60):m.end() + 40].strip()}“)")
-             for text in texte for m in ZEIT.finditer(text) if (minuten := _minuten(m)) is not None]
+    funde = [(minuten, f"{m[0]} (in: „{text[max(0, m.start() - 60):m.end() + 40].strip()}“)", schritt)
+             for schritt, text in enumerate(texte) for m in ZEIT.finditer(text) if (minuten := _minuten(m)) is not None]
     if not funde:
         return
-    stellen = "\n".join(f"{n}. {stelle}" for n, (_, stelle) in enumerate(funde, 1))
+    stellen = "\n".join(f"{n}. {stelle}" for n, (_, stelle, _) in enumerate(funde, 1))
     prompt = ZEIT_PROMPT.format(name=raw["name"], schritte=_nummeriert(raw), zeiten=stellen)
-    antwort = nach_nummer(fragen(prompt, nummerierte_liste(len(funde), art={"type": "string", "enum": ["warten", "arbeiten", "enthalten"]}), ()), len(funde))
+    antwort = nach_nummer(fragen(prompt, nummerierte_liste(len(funde), art={"type": "string", "enum": ZEIT_ARTEN}), ()), len(funde))
     if len(antwort) == len(funde):
-        summe = {art: sum(minuten for n, (minuten, _) in enumerate(funde, 1) if antwort[n]["art"] == art) for art in ("warten", "arbeiten")}
+        summe = dict.fromkeys(ZEIT_ARTEN, 0)
+        for n, (minuten, _, schritt) in enumerate(funde, 1):
+            art = antwort[n]["art"]
+            if art == "enthalten" and not any(k != n and (wo == schritt or dauer > minuten) for k, (dauer, _, wo) in enumerate(funde, 1)):
+                art = "warten"
+            summe[art] += minuten
         raw["wartezeit_min"], raw["arbeitszeit_min"] = summe["warten"], summe["arbeiten"]
 
 

@@ -147,6 +147,15 @@ class Pruefen(unittest.TestCase):
         self.pruefen(raw, [{"stelle": "", "schritt": 1}, {"stelle": "", "schritt": 2}, {"stelle": "", "schritt": 3}])
         self.assertEqual(self.schritte(raw), [[], ["Blockschokolade", "Zucker"], ["Puderzucker"]])
 
+    def test_modell_verzaehlt_sich(self):
+        # Echte Antwort von Gemma: Die Hefe fehlt, ab da gehört jede Zeile zur nächsten Zutat. Die Zwiebeln kamen so in Schritt 3.
+        namen = ["Mehl", "Hefe", "Zwiebeln", "Eier", "saure Sahne", "Öl", "Salz", "Kümmel"]
+        raw = recipe([item(n) for n in namen], "Mehl, Hefe, Salz und Wasser verkneten.", "Zwiebeln schneiden und im Öl dünsten.",
+                     "Eier mit saurer Sahne und Kümmel verrühren und unter die Zwiebeln heben.")
+        self.pruefen(raw, [{"stelle": s, "schritt": n} for s, n in (("Mehl, Hefe, Salz, Wasser", 1), ("Zwiebeln", 2), ("Eier", 3), ("saure Sahne", 3),
+                                                                    ("Öl", 2), ("Kümmel", 3), ("nicht genannt", 1), ("Kümmel", 3))])
+        self.assertEqual(self.schritte(raw), [["Mehl", "Hefe", "Salz"], ["Zwiebeln", "Öl"], ["Eier", "saure Sahne", "Kümmel"]])
+
     def test_zutat_vorn_im_wort(self):
         # "Spekulatiuskekse" ist Spekulatius, wenn das Modell das sagt. "Tomatenmark" macht aus dem ersten Schritt keinen mit Tomaten.
         for wahl, wanted in ((1, [["Spekulatius"], []]), (2, [[], ["Spekulatius"]])):
@@ -169,6 +178,20 @@ class Pruefen(unittest.TestCase):
         self.assertEqual((raw["arbeitszeit_min"], raw["wartezeit_min"]), (5, 115))
         self.pruefen(raw)       # gedruckte Zeiten fasst die Prüfung nicht an
         self.assertEqual(raw["wartezeit_min"], 115)
+
+    def test_enthalten_braucht_eine_andere_zeit(self):
+        for schritte, arten, wanted in (
+                # Echte Antwort von Gemma: Die Backzeit soll in der Gehzeit oder im Dünsten stecken
+                (("1/2 Stunde gehen lassen.", "15 Minuten dünsten.", "1 1/2 Stunden backen."), ("warten", "arbeiten", "enthalten"), (120, 15)),
+                (("60 Minuten backen.", "Nach 15 Minuten abdecken."), ("warten", "enthalten"), (60, 0)),
+                (("2 Stunden kühlen, eilig nur 30 Minuten.",), ("enthalten", "warten"), (30, 0)),
+                (("20 Minuten backen.", "Hält sich 24 Stunden."), ("warten", "tipp"), (20, 0))):
+            raw = recipe([item("Mehl")], *schritte)
+            antworten = [[{"art": a} for a in arten]]
+            if len(schritte) > 1:
+                antworten.insert(0, [{"stelle": "", "schritt": 1}])
+            self.pruefen(raw, *antworten, gedruckt=False)
+            self.assertEqual((raw["wartezeit_min"], raw["arbeitszeit_min"]), wanted, schritte)
 
     def test_dauer(self):
         for text, minuten in (("1/2 Stunde", 30), ("1/4 Stunde", 15), ("1⁄2 Stunde", 30), ("¾ Stunde", 45), ("1 1/2 Stunden", 90), ("1 ½ Stunden", 90),
