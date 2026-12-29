@@ -186,7 +186,7 @@ struct NaehrwertVorschlag: Decodable {
                          },
                          umrechnungen: (umrechnungen ?? []).compactMap { u in
                              guard u.bestaetigt, u.moeglich, let gramm = u.gramm else { return nil }
-                             return .init(food: u.food, gramm: gramm)
+                             return .init(food: u.food, gramm: gramm, einheit: u.einheit)
                          })
     }
 }
@@ -194,7 +194,7 @@ struct NaehrwertVorschlag: Decodable {
 struct NaehrwertAuftrag: Encodable, Equatable {
     struct Zutat: Encodable, Equatable { var food: Int; var fdc_id: Int }
     struct Gewicht: Encodable, Equatable { var food: Int; var zutaten: [Int]; var gramm: Double }
-    struct Umrechnung: Encodable, Equatable { var food: Int; var gramm: Double }
+    struct Umrechnung: Encodable, Equatable { var food: Int; var gramm: Double; var einheit: String }      // gilt nur, solange die Einheit noch stimmt
     var id: Int
     var zutaten: [Zutat]
     var gewichte: [Gewicht]
@@ -228,6 +228,9 @@ struct Namen: Decodable {
         var ziel: Eintrag       // bleibt
         var weg: Eintrag        // verschwindet
         var plural: String?
+        var name: String?       // so heißt ziel danach: Bleibt „Zwiebeln“ wegen seiner Nährwerte, wird daraus „Zwiebel“
+        var hinweis: String?
+        var nameDanach: String { name ?? ziel.name }
         var id: String { "\(art.rawValue)-\(ziel.id)-\(weg.id)" }
 
         var auftrag: Auftrag { Auftrag(art: art, ziel: ziel.id, weg: weg.id, ziel_name: ziel.name, weg_name: weg.name, plural: plural) }
@@ -235,14 +238,16 @@ struct Namen: Decodable {
     }
     var mehrzahl: [Mehrzahl]
     var zusammen: [Paar]
+    var hinweise: [String]?     // zum Beispiel, was sich nicht zusammenführen lässt
 
-    var leer: Bool { mehrzahl.isEmpty && zusammen.isEmpty }
+    var leer: Bool { mehrzahl.isEmpty && zusammen.isEmpty && (hinweise ?? []).isEmpty }
     /// Angehakt und ausgefüllt.
     var gewaehlte: [Mehrzahl] { mehrzahl.filter { $0.gewaehlt && !$0.auftrag.plural.isEmpty } }
 
     /// Der verschwundene Eintrag darf in keinem anderen Vorschlag mehr stehen. Die Mehrzahl des verbliebenen ist jetzt eingetragen.
     mutating func zusammengefuehrt(_ paar: Paar) {
         zusammen.removeAll { $0.art == paar.art && [$0.ziel.id, $0.weg.id].contains(paar.weg.id) }
+        for i in zusammen.indices where zusammen[i].art == paar.art && zusammen[i].ziel.id == paar.ziel.id { zusammen[i].ziel.name = paar.nameDanach }
         mehrzahl.removeAll { $0.art == paar.art && ($0.nummer == paar.weg.id || $0.nummer == paar.ziel.id && paar.plural != nil) }
     }
 }

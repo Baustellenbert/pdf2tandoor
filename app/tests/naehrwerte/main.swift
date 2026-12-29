@@ -41,8 +41,8 @@ do {
     vorschlag.umrechnungen![0].gramm = 90
     vorschlag.umrechnungen![2].bestaetigt = true
     let auftrag = vorschlag.auftrag(rezept: 1)
-    pruefe(auftrag.umrechnungen == [.init(food: 7, gramm: 90)], "Nur Bestätigtes mit Gewicht: \(auftrag)")
-    pruefe(try json(auftrag) == ["id": 1, "zutaten": [], "gewichte": [], "umrechnungen": [["food": 7, "gramm": 90]]] as NSDictionary, "Auftrag für die Engine")
+    pruefe(auftrag.umrechnungen == [.init(food: 7, gramm: 90, einheit: "Stück")], "Nur Bestätigtes mit Gewicht: \(auftrag)")
+    pruefe(try json(auftrag) == ["id": 1, "zutaten": [], "gewichte": [], "umrechnungen": [["food": 7, "gramm": 90, "einheit": "Stück"]]] as NSDictionary, "Auftrag für die Engine")
     vorschlag.umrechnungen![0].gramm = nil
     vorschlag.umrechnungen![0].gramm = 5
     pruefe(vorschlag.auftrag(rezept: 1).leer, "Wer das Gewicht löscht, muss neu bestätigen")
@@ -79,6 +79,17 @@ do {
     namen.zusammengefuehrt(paar)
     pruefe(namen.zusammen.map(\.id) == ["zutat-3-11", "einheit-9-2"], "Der verschwundene Eintrag steht in keinem Paar mehr: \(namen.zusammen.map(\.id))")
     pruefe(namen.mehrzahl.map(\.id) == ["einheit-3", "zutat-5"], "Die Mehrzahl von „Zwiebel“ ist erledigt")
+
+    // Bleibt „Eier“ wegen seiner Nährwerte, heißt es danach „Ei“. Das nächste Paar muss den neuen Namen nennen
+    var eier = try lies(Namen.self, """
+    {"mehrzahl": [], "hinweise": ["Etwas ist zu klären"], "zusammen": [
+      {"art": "zutat", "ziel": {"id": 1, "name": "Eier"}, "weg": {"id": 2, "name": "Ei"}, "plural": "Eier", "name": "Ei", "hinweis": null},
+      {"art": "zutat", "ziel": {"id": 1, "name": "Eier"}, "weg": {"id": 3, "name": "ei"}, "plural": "Eier", "name": "Ei", "hinweis": "Die Angaben entfallen"}]}
+    """)
+    eier.zusammengefuehrt(eier.zusammen[0])
+    pruefe(eier.zusammen.map(\.auftrag.ziel_name) == ["Ei"] && eier.zusammen[0].hinweis == "Die Angaben entfallen", "Neuer Name im nächsten Paar")
+    eier.zusammengefuehrt(eier.zusammen[0])
+    pruefe(!eier.leer, "Hinweise bleiben sichtbar")
 
     var pruefung = Pruefung(anzahl: 1, rezepte: [], zutaten: [["Zwiebel", "Zwiebeln"], ["Ei", "Eier", "eier"]], einheiten: [["Zwiebel", "Zwiebeln"]])
     pruefung.entfernen(paar)

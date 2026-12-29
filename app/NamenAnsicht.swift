@@ -13,7 +13,7 @@ struct NamenAnsicht: View {
                 Button("Zusammenführen", role: .destructive) { Task { await sammlung.zusammenfuehren(paar) } }
                 Button("Abbrechen", role: .cancel) {}
             } message: { paar in
-                Text("„\(paar.ziel.name)“ bleibt. „\(paar.weg.name)“ verschwindet, und alle Rezepte damit bekommen „\(paar.ziel.name)“. Das lässt sich nicht rückgängig machen.")
+                Text("Danach gibt es nur noch „\(paar.nameDanach)“, und alle Rezepte mit „\(paar.weg.name)“ oder „\(paar.ziel.name)“ nutzen diesen Eintrag. \(paar.hinweis.map { $0 + " " } ?? "")Das lässt sich nicht rückgängig machen.")
             }
     }
 
@@ -23,6 +23,9 @@ struct NamenAnsicht: View {
                 leiste(namen)
                 if let fehler = sammlung.namenFehler { HinweisText(fehler, art: .fehler).font(.callout) }
                 List {
+                    if let hinweise = namen.hinweise, !hinweise.isEmpty {
+                        Section("Von Hand zu klären") { ForEach(hinweise, id: \.self) { HinweisText($0) } }
+                    }
                     if !namen.zusammen.isEmpty { doppelte(namen.zusammen) }
                     if !namen.mehrzahl.isEmpty { mehrzahlen(namen.mehrzahl) }
                 }
@@ -105,7 +108,9 @@ private struct PaarText: View {
         VStack(alignment: .leading, spacing: 2) {
             zeile("Bleibt", paar.ziel.name, "checkmark.circle.fill", .green)
             zeile("Verschwindet", paar.weg.name, "minus.circle.fill", .red)
+            if paar.nameDanach != paar.ziel.name { Text("Heißt danach: „\(paar.nameDanach)“").font(.caption).foregroundStyle(.secondary) }
             if let plural = paar.plural { Text("Mehrzahl danach: „\(plural)“").font(.caption).foregroundStyle(.secondary) }
+            if let hinweis = paar.hinweis { Text(hinweis).font(.caption).foregroundStyle(.secondary) }
         }
         .accessibilityElement(children: .combine)
     }
