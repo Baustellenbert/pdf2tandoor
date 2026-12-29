@@ -34,6 +34,10 @@ class Lesen(unittest.TestCase):
         self.assertEqual(zutaten.ingredient_lines(s.text), ["200 g Kekse", "300 g Himbeeren"])
         self.assertTrue(s.text.endswith("Zubereitung\nKekse zerbröseln.\nMit Himbeeren schichten."))
 
+    def test_offene_endungen(self):
+        s = self.lesen(seite({**REZEPT, "recipeIngredient": ["1 Zwiebel(n)", "2 Knoblauchzehe(n), gehackt", "300 g Lasagneplatte(n)"]}))
+        self.assertEqual(zutaten.ingredient_lines(s.text), ["1 Zwiebel", "2 Knoblauchzehen, gehackt", "300 g Lasagneplatten"])
+
     def test_fehlende_angaben_bleiben_offen(self):
         s = self.lesen(seite({k: w for k, w in REZEPT.items() if k not in ("recipeYield", "prepTime", "cookTime", "totalTime", "image", "description")}))
         self.assertEqual((s.angaben, s.bild), ({}, None))

@@ -173,7 +173,7 @@ Wähle ein kleineres Modell oder entlade in LM Studio andere Modelle.
 
 - Bau aus einem frischen Klon mit eigenem `BAU`. Die fertige App ist etwa 530 MB groß, weil sie ihr eigenes Python mitbringt.
 - Die Swift-Tests und die Python-Tests mit dem Python der App.
-- Lesen mit LM Studio und Gemma 4 12B: ein YouTube Short, ein TikTok und ein Instagram-Reel ohne Rezept.
+- Lesen mit LM Studio und Gemma 4 12B: ein YouTube Short, ein TikTok, eine Rezeptseite und ein Instagram-Reel ohne Rezept. Short, TikTok und Rezeptseite auch mit Qwen 3.5 4B.
 - Die App startet und läuft.
 
 **Nicht geprüft:**

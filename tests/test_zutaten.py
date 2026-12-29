@@ -88,6 +88,15 @@ class Zeilen(unittest.TestCase):
                 self.assertEqual(zutaten.segments(line), [])
 
 
+class OffeneEndungen(unittest.TestCase):
+    def test_passend_zur_menge(self):
+        for line, wanted in (("1 Zwiebel(n)", "1 Zwiebel"), ("2 Zwiebel(n), rot", "2 Zwiebeln, rot"), ("½ Gurke(n)", "½ Gurke"), ("1-2 Ei(er)", "1-2 Eier"),
+                             ("1 große Tomate(n)", "1 große Tomate"), ("1 Dose(n) Tomate(n)", "1 Dose Tomaten"), ("1 EL Kaper(n)", "1 EL Kapern"),
+                             ("300 g Lasagneplatte(n)", "300 g Lasagneplatten"), ("Lorbeerblatt (n. B.)", "Lorbeerblatt (n. B.)"), ("Salz", "Salz")):
+            with self.subTest(line):
+                self.assertEqual(zutaten.written_out(line), wanted)
+
+
 class Rezeptname(unittest.TestCase):
     def test_titel_erkannt(self):
         for text in ["Maronensuppe", "MARONENSUPPE", "Für die Maronensuppe", "Zitronenkuchen | 49", "Maronensuppe 2"]:

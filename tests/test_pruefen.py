@@ -131,6 +131,16 @@ class Pruefen(unittest.TestCase):
         self.pruefen(raw, [{"stelle": "", "schritt": 1}, {"stelle": "", "schritt": 2}, {"stelle": "", "schritt": 3}])
         self.assertEqual(self.schritte(raw), [[], ["Blockschokolade", "Zucker"], ["Puderzucker"]])
 
+    def test_zutat_vorn_im_wort(self):
+        # "Spekulatiuskekse" ist Spekulatius, wenn das Modell das sagt. "Tomatenmark" macht aus dem ersten Schritt keinen mit Tomaten.
+        for wahl, wanted in ((1, [["Spekulatius"], []]), (2, [[], ["Spekulatius"]])):
+            raw = recipe([item("Spekulatius")], "Die Spekulatiuskekse zerdrücken.", "Mit Spekulatius dekorieren.")
+            self.pruefen(raw, [{"stelle": "", "schritt": wahl}])
+            self.assertEqual(self.schritte(raw), wanted)
+        raw = recipe([item("Tomaten")], "Tomatenmark anrösten.", "Tomaten zugeben.", "Kochen.")
+        self.pruefen(raw, [{"stelle": "", "schritt": 3}])
+        self.assertEqual(self.schritte(raw), [[], ["Tomaten"], []])
+
     def test_ohne_antwort_zaehlen_die_stichwoerter(self):
         for antwort in (None, [{"stelle": "", "schritt": 2}], [{"stelle": "", "schritt": 9}] * 2):
             raw = recipe([item("Mehl"), item("Sahne")], "Mehl sieben.", "Sahne schlagen.")

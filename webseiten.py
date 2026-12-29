@@ -14,6 +14,7 @@ import bilder
 import links
 import netz
 from modell import RezeptFehler
+from zutaten import written_out
 
 BROWSER = {"User-Agent": "Mozilla/5.0 (compatible; Rezept-Import)"}
 MAX_SEITE = 8_000_000       # Bytes
@@ -57,7 +58,7 @@ def lesen(link, versuche=2):
               *(f"{art}: {angaben[feld]} min" for art, feld in (("Arbeitszeit", "arbeitszeit_min"), ("Wartezeit", "wartezeit_min")) if angaben.get(feld)),
               "", "Zutaten"]
     for zweck, eintraege in gruppen:
-        zeilen += ([f"{zweck.strip(': ')}:"] if zweck else []) + [" ".join(z.split()) for z in eintraege]
+        zeilen += ([f"{zweck.strip(': ')}:"] if zweck else []) + [written_out(" ".join(z.split())) for z in eintraege]
     zeilen += ["", "Zubereitung", *(s.strip() for s in schritte if s.strip())]
     return Seite(link, titel, re.sub(r"\n{3,}", "\n\n", "\n".join(zeilen)), angaben, _feld(inhalt, "image"))
 

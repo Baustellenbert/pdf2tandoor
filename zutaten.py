@@ -58,6 +58,20 @@ def parse_amount(text):
     return round(amount, 4), original if m[2] else ""
 
 
+def written_out(line):
+    """Setzt offene Endungen passend zur Menge: "1 Zwiebel(n)" -> "1 Zwiebel", "2 Zwiebel(n)" -> "2 Zwiebeln"."""
+    m = re.match(rf"\s*({AMOUNT})\s*", line)
+    amount, more = parse_amount(m[1]) if m else (None, "")
+    # Einzahl nur für das, was gezählt wird: "1 Dose(n) Tomate(n)" sind eine Dose und mehrere Tomaten
+    single = amount is not None and amount <= 1 and not more and not re.match(rf"{UNITS}\s", line[m.end():])
+
+    def ending(found):
+        nonlocal single
+        counted, single = single, False
+        return "" if counted else found[1]
+    return re.sub(r"(?<=[^\W\d_])\((n|en|er|e|s|nen)\)(?![^\W\d_])", ending, line)
+
+
 def clean(raw):
     """Korrigiert typische Modellfehler, die sich eindeutig erkennen lassen."""
     for item in raw["zutaten"]:
@@ -361,13 +375,19 @@ def assign_steps(items, steps):
 
 def mentions(raw):
     """Für jede Zutat die Schritte, die sie nennen, ab dem Beginn ihrer Gruppe. Das Grundwort zählt nur, wenn es keine eigene
-    Zutat ist: "Schokolade" meint die Blockschokolade, "Zucker" aber nicht den Puderzucker."""
+    Zutat ist: "Schokolade" meint die Blockschokolade, "Zucker" aber nicht den Puderzucker. Hinten stehen Schritte, in denen die
+    Zutat nur vorn in einem Wort steckt: "Spekulatiuskekse" kann Spekulatius sein, Tomatenmark aber keine Tomaten."""
     items = raw["zutaten"]
     found = [stems(f"{s['titel']} {s['anweisung']}") for s in raw["schritte"]]
     starts, names = group_starts(items, found), [stems(i["name"], nouns=True) for i in items]
     known = set().union(*names)
-    return [[k for k in range(starts[item["gruppe"].strip()], len(found))
-             if wanted & found[k] or any(is_part(s, w) for w in wanted for s in found[k] - known)] for item, wanted in zip(items, names)]
+    result = []
+    for item, wanted in zip(items, names):
+        area = range(starts[item["gruppe"].strip()], len(found))
+        named = [k for k in area if wanted & found[k] or any(is_part(s, w) for w in wanted for s in found[k] - known)]
+        maybe = [k for k in area if k not in named and any(len(w) >= 5 and s.startswith(w) for w in wanted for s in found[k] - known)]
+        result.append(named + maybe if named else [])
+    return result
 
 
 def is_printed_time(raw, source):
