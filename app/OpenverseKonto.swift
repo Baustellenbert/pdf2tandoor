@@ -48,15 +48,11 @@ struct OpenverseKonto: Equatable {
 
     /// Lässt die Engine ein Token holen. Gespeichert wird erst, wenn das klappt.
     func pruefen() async -> Pruefung {
-        let umgebung = ProcessInfo.processInfo.environment.merging(self.umgebung) { $1 }
+        let umgebung = umgebung
         return await Task.detached { () -> Pruefung in
-            let p = Process()
-            p.executableURL = Bundle.main.resourceURL!.appendingPathComponent("werkzeug/rezept2tandoor")
-            p.arguments = ["--openverse-pruefen"]
-            p.environment = umgebung
+            let p = Werkzeug.prozess(["--openverse-pruefen"], umgebung: umgebung)
             let aus = Pipe()
             p.standardOutput = aus
-            p.standardError = FileHandle.nullDevice
             p.standardInput = FileHandle.nullDevice
             do {
                 try p.run()

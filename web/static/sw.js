@@ -1,5 +1,5 @@
 // Macht die App installierbar und nimmt an, was andere Apps mit ihr teilen (Android).
-const SPEICHER = "rezept2tandoor-1";
+const SPEICHER = "rezept2tandoor-2";
 const HUELLE = ["/", "/app.js", "/style.css", "/manifest.webmanifest", "/symbol.svg", "/symbol-192.png"];
 
 self.addEventListener("install", (e) => {
@@ -18,6 +18,21 @@ self.addEventListener("fetch", (e) => {
   if (url.origin !== location.origin || url.pathname.startsWith("/api/")) return;
   if (url.pathname === "/teilen" && e.request.method === "POST") e.respondWith(geteilt(e.request));
   else if (e.request.method === "GET") e.respondWith(huelle(e.request, url));
+});
+
+self.addEventListener("push", (e) => {
+  const { titel, text, ziel } = e.data.json();
+  e.waitUntil(self.registration.showNotification(titel, { body: text, icon: "/symbol-192.png", data: ziel }));
+});
+
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  e.waitUntil((async () => {
+    const [offen] = await self.clients.matchAll({ type: "window" });
+    if (!offen) return self.clients.openWindow(e.notification.data);
+    await offen.focus();
+    offen.postMessage({ ziel: e.notification.data });     // die App wechselt selbst und sichert vorher
+  })());
 });
 
 // Erst das Netz, damit neue Versionen sofort da sind. Ohne Netz die gemerkte Fassung.

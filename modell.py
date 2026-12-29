@@ -14,7 +14,11 @@ ADRESSE = "http://localhost:1234"
 KONTEXT = 16384            # so viel braucht ein Durchgang: Anweisung, Rezeptseiten und Antwort
 
 
-class ModellFehler(Exception):
+class RezeptFehler(Exception):
+    """Fehler, der dem Nutzer ohne Traceback gezeigt wird."""
+
+
+class ModellFehler(RezeptFehler):
     """LM Studio antwortet nicht oder nicht brauchbar."""
 
 
@@ -94,7 +98,10 @@ def bereit(model, host, kontext=KONTEXT):
     bekannt = _BEREIT.get((host, model))
     if bekannt and bekannt["kontext"] >= kontext:
         return bekannt
-    eintrag = next((m for m in modelle(host) if m["key"] == model), None)
+    alle = modelle(host)
+    da = {i.get("id") for m in alle for i in m.get("loaded_instances") or []}
+    GELADEN[:] = [ident for ident in GELADEN if ident in da]        # LM Studio entlädt auch von selbst
+    eintrag = next((m for m in alle if m["key"] == model), None)
     if eintrag is None:
         raise ModellFehler(f"In LM Studio fehlt das Modell „{model}“.")
     if not geeignet(eintrag):
@@ -106,6 +113,7 @@ def bereit(model, host, kontext=KONTEXT):
     if passend[1] < kontext:
         for ident, _ in instanzen:       # sonst läge das Modell doppelt im Speicher
             entladen(ident, host)
+        aufraeumen(host)                    # und ein anderes, das dieses Programm geladen hat, bliebe daneben liegen
         antwort = _anfrage(host, "/api/v1/models/load", {"model": model, "context_length": kontext}, timeout=900)
         passend = (antwort.get("instance_id") or model, kontext)
         GELADEN.append(passend[0])

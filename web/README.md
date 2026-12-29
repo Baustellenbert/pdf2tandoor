@@ -3,19 +3,27 @@
 Läuft als Docker-Container auf dem eigenen Server, wird im Browser bedient und lässt sich auf dem Handy als App installieren. Sie liest:
 
 - **Videos** von Instagram (Reels), YouTube (Shorts und normale Videos), TikTok und Facebook: Link einfügen oder aus der App heraus teilen, der Rest geht von selbst
+- **Rezeptseiten** im Netz, ebenfalls per Link
 - **Fotos und PDFs**, auch direkt mit der Handykamera
 
-Die gelesenen Rezepte kann man durchsehen, ändern und an Tandoor senden.
+Die gelesenen Rezepte kann man durchsehen, ändern und an Tandoor senden. Dazu kommt:
+
+- **Mehrere Links auf einmal:** in das Feld einfügen, am besten je Zeile einen.
+- **Benachrichtigung aufs Handy**, wenn ein Rezept fertig ist oder nicht gelesen werden konnte (siehe [unten](#benachrichtigungen))
+- **[Gibt es das Rezept schon?](../README.md#gibt-es-das-rezept-schon)** Dann zeigt die App das vorhandene aus Tandoor.
+- **[Mit einem anderen Modell noch einmal lesen](../README.md#mit-einem-anderen-modell-noch-einmal-lesen)**
+- **[Vorhandene Rezepte prüfen und Nährwerte ergänzen](../README.md#vorhandene-rezepte-prüfen)**
 
 ## So liest sie Videos
 
 1. Sie lädt das Video mit [yt-dlp](https://github.com/yt-dlp/yt-dlp) auf den Server.
 2. Sie sammelt den Text: die Beschreibung, das Gesprochene ([Whisper](https://github.com/SYSTRAN/faster-whisper), auf dem Server) und eingeblendeten Text (Texterkennung auf Einzelbildern, auf dem Server).
-3. Das Modell in LM Studio macht daraus ein Rezept.
-4. Sie vergleicht Zutaten und Mengen mit dem Text und nennt, was darin nicht vorkommt.
-5. Versteht das Modell Bilder, sucht es im Video ein Foto des fertigen Gerichts. Danach wird das Video gelöscht.
+3. Versteht das Modell Bilder, sieht es sich Einzelbilder an, damit auch Handgriffe in der Zubereitung stehen, die nur gezeigt werden.
+4. Das Modell in LM Studio macht daraus ein Rezept. Steht in der Beschreibung ein Link zum Rezept, nimmt die App das Rezept von dort.
+5. Sie vergleicht Zutaten und Mengen mit dem Text und nennt, was darin nicht vorkommt.
+6. Versteht das Modell Bilder, sucht es im Video ein Foto des fertigen Gerichts. Danach wird das Video gelöscht.
 
-Nach außen geht nur der Abruf des Videos bei der Plattform. Der Link steht später in Tandoor als Quelle.
+Nach außen geht dabei nur der Abruf des Videos bei der Plattform und gegebenenfalls der verlinkten Rezeptseite. Der Link steht später in Tandoor als Quelle.
 
 ## Installation mit Portainer
 
@@ -49,21 +57,29 @@ Ohne Portainer: `APP_PASSWORT=… docker compose up -d --build`.
 
 **iPhone:** Adresse in Safari öffnen, Teilen → „Zum Home-Bildschirm“. Apple lässt Web-Apps nicht ins Teilen-Menü, deshalb übernimmt das ein Kurzbefehl. Die Schritte mit fertiger Adresse und Schlüssel stehen in der App unter Einstellungen → „Teilen vom Handy“. Der Schlüssel darf nur Rezepte hinzufügen, nichts lesen oder ändern.
 
+## Benachrichtigungen
+
+In den Einstellungen unter „Benachrichtigungen“ einschalten, auf jedem Gerät einzeln. Die App schickt gleich eine Probe.
+
+- Nötig ist `https://`. Auf dem iPhone muss die App außerdem auf dem Home-Bildschirm liegen und von dort geöffnet sein.
+- Zugestellt werden sie über den Dienst des Browsers, also Google, Apple oder Mozilla. Der Inhalt ist bis zum Gerät verschlüsselt. Der Server braucht dafür Zugang zum Internet.
+- Der Schlüssel dafür entsteht von selbst und liegt im Volume `daten`. Geht es verloren, schaltet man die Benachrichtigungen neu ein.
+
 ## Gut zu wissen
 
 - **LM Studio ist aus?** Geteilte Videos warten in der Liste. Die App sieht alle 30 Sekunden nach und liest sie, sobald der Rechner läuft.
 - **Instagram verlangt eine Anmeldung?** Dann in den Einstellungen eine `cookies.txt` aus einem angemeldeten Browser hinterlegen. Sie enthält deine Anmeldung und bleibt auf dem Server. Besser ist ein Zweitkonto, weil Plattformen Konten wegen automatischer Abrufe sperren können.
 - **Ein Video lässt sich plötzlich nicht mehr laden?** Die Plattformen ändern sich oft. yt-dlp aktualisiert sich höchstens einmal am Tag, oft hilft es, einen Tag zu warten.
 - **Sprache:** Rezepte bleiben in der Sprache des Videos. Tags und Zuordnung der Zutaten sind auf Deutsch ausgelegt.
-- **Ohne Rezept im Video:** Steht es nur in den Kommentaren oder hinter einem Link, findet die App nichts und sagt das.
+- **Ohne Rezept im Video:** Steht es nur in den Kommentaren oder hinter einer Anmeldung, findet die App nichts und sagt das.
 - Mengen aus gesprochenem Text immer kurz prüfen, Whisper verhört sich.
 - Steht eine Zutat nur im Fließtext („in etwas Kokosöl ausbacken“), fehlt sie manchmal in der Liste. Auch Arbeits- und Wartezeit schätzt das Modell gelegentlich falsch.
-- **Teststand:** Geprüft auf einem Mac mit LM Studio und Gemma 4 12B: ein YouTube Short und ein TikTok mit Rezept, ein Instagram-Reel ohne Rezept (wird geladen und abgelehnt) und ein Foto. Zutaten und Mengen stimmten. Was im Video nur gezeigt und nicht gesagt oder geschrieben wird, fehlt in der Zubereitung. Android, iPhone, ein echtes Tandoor und der Container zusammen mit LM Studio sind noch nicht getestet.
+- **Teststand:** Geprüft auf einem Mac mit LM Studio und Gemma 4 12B: ein YouTube Short und ein TikTok mit Rezept, ein Instagram-Reel ohne Rezept (wird geladen und abgelehnt) und ein Foto. Zutaten und Mengen stimmten. Was im Video nur gezeigt und nicht gesagt oder geschrieben wird, fehlt in der Zubereitung. Senden, Dubletten, Prüfung und Nährwerte sind an einem Tandoor 2.7.9 getestet, die Datenbank für Nährwerte war dabei nachgebaut. Android, iPhone, Benachrichtigungen auf einem echten Handy und der Container zusammen mit LM Studio sind noch nicht getestet.
 
 ## Entwickeln
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -r web/requirements.txt    # Python ab 3.11, dazu ffmpeg
+python3 -m venv .venv && .venv/bin/pip install -r web/requirements.txt    # Python ab 3.11
 APP_PASSWORT=test DATEN=/tmp/rezepte .venv/bin/uvicorn --factory web.server:aus_umgebung --port 8095
 .venv/bin/python -m unittest discover tests
 .venv/bin/python -m unittest discover tests/web

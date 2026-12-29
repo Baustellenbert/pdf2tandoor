@@ -1,9 +1,13 @@
-"""Nachgebautes LM Studio und Tandoor für die Tests der Web-App."""
+"""Nachgebautes LM Studio und Tandoor für die Tests der Web-App, dazu kleine Videos."""
 import io
 import json
 import threading
+import urllib.parse
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import av
+import numpy
 
 REZEPT = {"name": "Nudeln mit Tomaten", "beschreibung": "", "seiten": [], "portionen": 2, "portionen_einheit": "Portionen", "arbeitszeit_min": 0,
           "wartezeit_min": 0, "zutaten": [
@@ -26,7 +30,7 @@ def aus_schema(schema, prompt=""):
             if isinstance(teil, dict) and "nummer" in teil:
                 teil["nummer"] = n
         return teile
-    return 4 if art == "integer" else "Nudeln"
+    return {"integer": 1 if "wahl" in prompt else 4, "number": 10}.get(art, "Nudeln")
 
 
 class _Basis(BaseHTTPRequestHandler):
@@ -58,11 +62,37 @@ class _LMStudio(_Basis):
         self.antworten(200, {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(antwort)}}]})
 
 
+FDC = {"olive": (3, "Oil, olive"), "pasta": (4, "Pasta, dry")}
+
+
+def zutat(nummer, food, name, menge, einheit=None, werte=(), umrechnungen=(), **felder):
+    """Eine Zutat, wie Tandoor sie in einem Rezept ausgibt. werte: Nummern der eingetragenen Nährwertarten."""
+    return {"id": nummer, "amount": menge, "no_amount": False, "is_header": False, "note": "", "unit": einheit and {"id": len(einheit), "name": einheit},
+            "food": {"id": food, "name": name, "properties_food_unit": None, "properties": [{"property_amount": 1, "property_type": {"id": w}} for w in werte]},
+            "conversions": [{"unit": u, "amount": 1} for u in (einheit, *umrechnungen)], **felder}
+
+
+def tandoor_rezept(nummer, name, zutaten=(), **felder):
+    return {"id": nummer, "name": name, "description": "", "image": None, "keywords": [], "servings": 2, "working_time": 5, "waiting_time": 0, "source_url": "",
+            "food_properties": {}, "steps": [{"instruction": "Kochen.", "ingredients": list(zutaten)}], **felder}
+
+
 class _Tandoor(_Basis):
     def do_GET(self):
         s = self.server
         if self.headers.get("Authorization") != "Bearer token":
             return self.antworten(401, {})
+        ort = urllib.parse.urlsplit(self.path)
+        if ort.path in ("/api/property-type/", "/api/unit/"):
+            return self.antworten(200, {"next": None, "results": s.arten if "property" in ort.path else s.einheiten})
+        if ort.path == "/api/fdc-search/":
+            if s.fdc_grenze:
+                return self.antworten(429, {})
+            suche = urllib.parse.parse_qs(ort.query)["query"][0]
+            return self.antworten(200, {"foods": [{"fdcId": i, "description": text} for wort, (i, text) in FDC.items() if wort in suche]})
+        nummer = ort.path.removeprefix("/api/recipe/").strip("/")
+        if nummer.isdigit() and int(nummer) in s.rezepte:
+            return self.antworten(200, {**tandoor_rezept(int(nummer), ""), **s.rezepte[int(nummer)]})
         if self.path.startswith("/api/import-log/"):
             return self.antworten(200, {"running": False, "msg": s.protokoll, "imported_recipes": len(s.rezepte)})
         if self.path.startswith("/api/user-preference/"):
@@ -100,12 +130,24 @@ class _Tandoor(_Basis):
             s.protokoll = "\n".join(zeilen + ([f"Übersprungen, schon vorhanden: {', '.join(vorhanden)}"] if vorhanden else []) + [f"{neu} Rezepte importiert"])
             return self.antworten(200, {"import_id": s.importe})
         werte = json.loads(daten)
+        if self.path in ("/api/property-type/", "/api/unit/"):
+            liste = s.arten if "property" in self.path else s.einheiten
+            liste.append({"id": 100 + len(liste), "base_unit": None, "fdc_id": None, **werte})
+            return self.antworten(201, liste[-1])
+        if self.path.endswith("/fdc/") or self.path == "/api/unit-conversion/":
+            s.geschrieben.append((self.path, werte))
+            return self.antworten(200, {})
         if self.path == "/api/recipe-book/":
             nummer = len(s.buecher) + 1
             s.buecher[nummer] = werte["name"]
             return self.antworten(201, {"id": nummer, "name": werte["name"]})
         s.eintraege.append((werte["book"], werte["recipe"]))
         self.antworten(201, {})
+
+
+    def do_PATCH(self):
+        self.server.geschrieben.append((self.path, json.loads(self.inhalt())))
+        self.antworten(200, {})
 
 
 def _starten(art, **felder):
@@ -122,4 +164,23 @@ def lmstudio():
 
 
 def tandoor():
-    return _starten(_Tandoor, rezepte={}, buecher={}, eintraege=[], protokoll="", importe=0, naechste=0, grenze=10**9)
+    return _starten(_Tandoor, rezepte={}, buecher={}, eintraege=[], protokoll="", importe=0, naechste=0, grenze=10**9,
+                    arten=[], einheiten=[{"id": 1, "name": "g", "base_unit": "g"}], geschrieben=[], fdc_grenze=False)
+
+
+def video(pfad, bilder, ton=True, sekunden=2):
+    """Schreibt ein echtes Video, in dem jedes Bild (Pillow) so viele Sekunden zu sehen ist, auf Wunsch mit einem Pfeifton."""
+    with av.open(str(pfad), "w") as datei:
+        spur = datei.add_stream("h264", rate=5)
+        spur.width, spur.height, spur.pix_fmt = *bilder[0].size, "yuv420p"
+        tonspur = datei.add_stream("aac", rate=16000, layout="mono") if ton else None
+        for bild in bilder:
+            for _ in range(5 * sekunden):
+                datei.mux(spur.encode(av.VideoFrame.from_image(bild)))
+        datei.mux(spur.encode())
+        if ton:
+            welle = numpy.sin(numpy.arange(16000 * sekunden * len(bilder)) * 0.2).astype("float32")[None] * 0.3
+            rahmen = av.AudioFrame.from_ndarray(welle, format="fltp", layout="mono")
+            rahmen.sample_rate = 16000
+            datei.mux(tonspur.encode(rahmen))
+            datei.mux(tonspur.encode())

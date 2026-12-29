@@ -1,10 +1,8 @@
 # Web-App (PWA). Die Mac-App baut app/bauen.sh.
 FROM python:3.12-slim
 
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg
-
 WORKDIR /app
-COPY requirements.txt ./
+COPY requirements.txt requirements-links.txt ./
 COPY web/requirements.txt web/
 RUN pip install --no-cache-dir -r web/requirements.txt
 

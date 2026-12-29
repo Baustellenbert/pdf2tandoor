@@ -7,7 +7,8 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pruefen as p  # noqa: E402
-import rezept2tandoor as r  # noqa: E402
+import auswertung  # noqa: E402
+import zutaten  # noqa: E402
 
 
 class Fehler(Exception):
@@ -41,6 +42,7 @@ class Gegenlesen(unittest.TestCase):
 
     def test_beugung_bleibt(self):
         self.assertEqual(self.text("mit Äpfeln oder", "mit Äpfel oder"), "mit Äpfeln oder")
+        self.assertEqual(self.text("1 Zwiebel", "1 Zwiebeln"), "1 Zwiebel")
         self.assertEqual(self.text("auf dem Backblec", "auf dem Backblech"), "auf dem Backblech")
 
     def test_nichts_umschreiben(self):
@@ -73,7 +75,7 @@ class Pruefen(unittest.TestCase):
             if antwort is None:
                 raise Fehler
             return {"zeilen": [{"nummer": n, **e} for n, e in enumerate(antwort, 1)]}
-        return p.pruefen(raw, quelle, list(bilder), list(added), gedruckt, fragen, r.mentions, Fehler, foto)
+        return p.pruefen(raw, quelle, list(bilder), list(added), gedruckt, fragen, zutaten.mentions, Fehler, foto)
 
     def test_verdecktes_wort(self):
         def raw():
@@ -120,7 +122,7 @@ class Pruefen(unittest.TestCase):
             self.assertEqual((self.pruefen(raw, quelle=andere), len(raw["schritte"])), ([], 2))
 
     def schritte(self, raw):
-        return [[i["food"]["name"] for i in s["ingredients"] if not i["is_header"]] for s in r.to_tandoor(raw)["steps"]]
+        return [[i["food"]["name"] for i in s["ingredients"] if not i["is_header"]] for s in auswertung.to_tandoor(raw)["steps"]]
 
     def test_zuordnung(self):
         # Guss steht in keinem Schritt: Da zählt das Modell. Schokolade nennt nur der zweite Schritt: Da zählt der Text.
@@ -128,6 +130,16 @@ class Pruefen(unittest.TestCase):
                      "Ofen vorheizen.", "Schokolade und Zucker schmelzen.", "Backen.")
         self.pruefen(raw, [{"stelle": "", "schritt": 1}, {"stelle": "", "schritt": 2}, {"stelle": "", "schritt": 3}])
         self.assertEqual(self.schritte(raw), [[], ["Blockschokolade", "Zucker"], ["Puderzucker"]])
+
+    def test_zutat_vorn_im_wort(self):
+        # "Spekulatiuskekse" ist Spekulatius, wenn das Modell das sagt. "Tomatenmark" macht aus dem ersten Schritt keinen mit Tomaten.
+        for wahl, wanted in ((1, [["Spekulatius"], []]), (2, [[], ["Spekulatius"]])):
+            raw = recipe([item("Spekulatius")], "Die Spekulatiuskekse zerdrücken.", "Mit Spekulatius dekorieren.")
+            self.pruefen(raw, [{"stelle": "", "schritt": wahl}])
+            self.assertEqual(self.schritte(raw), wanted)
+        raw = recipe([item("Tomaten")], "Tomatenmark anrösten.", "Tomaten zugeben.", "Kochen.")
+        self.pruefen(raw, [{"stelle": "", "schritt": 3}])
+        self.assertEqual(self.schritte(raw), [[], ["Tomaten"], []])
 
     def test_ohne_antwort_zaehlen_die_stichwoerter(self):
         for antwort in (None, [{"stelle": "", "schritt": 2}], [{"stelle": "", "schritt": 9}] * 2):
@@ -147,18 +159,18 @@ class Bereinigen(unittest.TestCase):
     def test_einheit_und_andere_menge(self):
         zeile = "400 ml Sahne oder 200 ml Sahne und 200 ml Milch"
         raw = recipe([item("Sahne oder 200 ml Sahne und 200 ml Milch", menge="400", zeile=zeile)], "Rühren.")
-        r.clean(raw)
+        zutaten.clean(raw)
         got = raw["zutaten"][0]
         self.assertEqual((got["einheit"], got["name"], got["notiz"]), ("ml", "Sahne", "oder 200 ml Sahne und 200 ml Milch"))
 
     def test_gruppe_wie_gedruckt(self):
         raw = recipe([item("Mehl", "Für den Te1ig:"), item("Ei", "Für den Teig:"), item("Salz", "Ganz anders")])
-        r.fix_groups(raw, "Für den Teig:\n1 Mehl")
+        zutaten.fix_groups(raw, "Für den Teig:\n1 Mehl")
         self.assertEqual([i["gruppe"] for i in raw["zutaten"]], ["Für den Teig:", "Für den Teig:", "Ganz anders"])
 
     def test_seitenzahl_am_rand(self):
         raw = recipe([item("Ei")], "Ei bestreichen, danach backen.")
-        self.assertEqual([d for d in r.find_doubts(raw, "1 Ei\nEi bestreichen, | 23\ndanach backen.") if "Schritt" in d], [])
+        self.assertEqual([d for d in zutaten.find_doubts(raw, "1 Ei\nEi bestreichen, | 23\ndanach backen.") if "Schritt" in d], [])
 
 
 if __name__ == "__main__":

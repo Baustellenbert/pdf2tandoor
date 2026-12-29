@@ -1,5 +1,6 @@
 *
 !*.py
 !requirements.txt
+!requirements-links.txt
 !web
 **/__pycache__

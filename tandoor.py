@@ -1,15 +1,26 @@
-"""Spricht mit Tandoors Schnittstelle, so wie die Mac-App (app/Tandoor.swift). Das ZIP geht an denselben Import wie im Browser."""
+"""Spricht mit Tandoors Schnittstelle. Importieren und Einsortieren macht die Mac-App selbst (app/Tandoor.swift), alles andere läuft hier.
+
+Das ZIP geht an denselben Import wie im Browser.
+"""
+import difflib
+import io
 import json
 import re
 import time
 
 import httpx
+from PIL import Image
+
+from bilder import encode_jpeg
+from modell import RezeptFehler
+from zutaten import normalize
 
 PAKET = 10                  # Tandoor nimmt nur eine begrenzte Zahl von Importen pro Stunde an, darum nicht einzeln
 PAKET_BYTES = 10_000_000
+AEHNLICH = 0.85             # ab hier gelten zwei Namen als dasselbe Gericht, "Kartoffelsuppe" und "Karottensuppe" liegen darunter
 
 
-class TandoorFehler(Exception):
+class TandoorFehler(RezeptFehler):
     def __init__(self, text, zu_gross=False):
         super().__init__(text)
         self.zu_gross = zu_gross
@@ -49,6 +60,19 @@ def protokoll_lesen(text, namen):
     return [(i, n, n not in vorhanden) for i, n in eintraege], fehler
 
 
+def aehnlichkeit(a, b):
+    """0 bis 1. Schreibweise, Leerzeichen und Bindestriche zählen nicht."""
+    return difflib.SequenceMatcher(None, normalize(a), normalize(b), autojunk=False).ratio()
+
+
+def zutat_text(zutat):
+    if zutat["is_header"]:
+        return zutat["note"] or ""
+    menge = "" if zutat["no_amount"] or not zutat["amount"] else f"{round(zutat['amount'], 2):g}".replace(".", ",")
+    teile = [menge, (zutat["unit"] or {}).get("name", ""), (zutat["food"] or {}).get("name", "")]
+    return " ".join(t for t in teile if t) + (f" ({zutat['note']})" if zutat["note"] else "")
+
+
 class Tandoor:
     def __init__(self, adresse, token):
         self.adresse = adresse.rstrip("/")
@@ -61,15 +85,18 @@ class Tandoor:
     def __exit__(self, *_):
         self._netz.close()
 
-    def anfrage(self, methode, pfad, **inhalt):
+    def anfrage(self, methode, pfad, erlaubt=(), **inhalt):
+        """erlaubt sind Fehlercodes, die der Aufrufer selbst auswertet."""
         try:
             antwort = self._netz.request(methode, f"{self.adresse}/{pfad}", **inhalt)
         except (httpx.HTTPError, httpx.InvalidURL) as e:
             raise TandoorFehler(f"Tandoor ist unter {self.adresse} nicht erreichbar ({e})")
         code = antwort.status_code
+        if code in erlaubt:
+            return antwort
         if 300 <= code < 400:
             raise TandoorFehler(f"Die Adresse von Tandoor leitet weiter nach {antwort.headers.get('location', 'unbekannt')}. "
-                                "Trag in TANDOOR_URL die endgültige Adresse ein. An einer eigenen Anmeldeseite davor kommt die App nicht vorbei.")
+                                "Trag die endgültige Adresse ein. An einer eigenen Anmeldeseite davor kommt die App nicht vorbei.")
         if code in (401, 403):
             raise TandoorFehler("Tandoor nimmt den Token nicht an. Er ist falsch, abgelaufen oder hat nicht den Scope „read write“.")
         if code == 413:
@@ -87,7 +114,68 @@ class Tandoor:
                 return antwort.json()
         except json.JSONDecodeError:
             pass
-        raise TandoorFehler("Unter TANDOOR_URL antwortet kein Tandoor. Trag nur die Startadresse ein, ohne den Teil dahinter.")
+        raise TandoorFehler("Unter der Adresse antwortet kein Tandoor. Trag nur die Startadresse ein, ohne den Teil dahinter.")
+
+    def alle(self, pfad):
+        """Alle Einträge einer Liste, die Tandoor in Seiten ausgibt."""
+        gefunden, nummer = [], 1
+        while True:
+            seite = self.lesen(f"{pfad}{'&' if '?' in pfad else '?'}page_size=100&page={nummer}")
+            gefunden += seite["results"]
+            if not seite.get("next"):
+                return gefunden
+            nummer += 1
+
+    def schreiben(self, methode, pfad, daten):
+        antwort = self.anfrage(methode, pfad, json=daten)
+        if antwort.status_code not in (200, 201):
+            raise TandoorFehler(f"Tandoor nimmt die Änderung nicht an ({antwort.status_code}): {antwort.text[:200]}")
+        return antwort.json()
+
+    # --- Vorhandene Rezepte
+
+    def rezept(self, nummer):
+        return self.lesen(f"api/recipe/{int(nummer)}/")
+
+    def vorhandene(self, name, hoechstens=3):
+        """Rezepte, die genauso oder fast genauso heißen, das ähnlichste zuerst."""
+        treffer = sorted(((aehnlichkeit(name, r["name"]), r["id"]) for r in self.lesen("api/recipe/flat/")), key=lambda t: (-t[0], t[1]))
+        return [self.uebersicht(self.rezept(nummer), name) for wert, nummer in treffer[:hoechstens] if wert >= AEHNLICH]
+
+    def uebersicht(self, rezept, name=""):
+        """Was die Apps von einem Rezept in Tandoor zeigen. gleich heißt: Der Import überspringt ein neues Rezept mit diesem Namen."""
+        return {"id": rezept["id"], "name": rezept["name"], "gleich": rezept["name"] == name, "adresse": f"{self.adresse}/recipe/{rezept['id']}",
+                "bild": rezept["image"], "quelle": rezept.get("source_url") or "", "portionen": rezept["servings"],
+                "minuten": (rezept["working_time"] or 0) + (rezept["waiting_time"] or 0),
+                "zutaten": [zutat_text(z) for s in rezept["steps"] for z in s["ingredients"]],
+                "schritte": [s["instruction"] for s in rezept["steps"] if s["instruction"].strip()]}
+
+    def bild(self, nummer):
+        """Das Bild eines Rezepts, None ohne Bild. Den Token bekommt nur die eigene Adresse, nicht ein fremder Bildspeicher."""
+        adresse = self.rezept(nummer)["image"]
+        if not adresse:
+            return None
+        ziel = httpx.URL(self.adresse + "/").join(adresse)
+        if ziel.host == httpx.URL(self.adresse).host:       # hinter einem Proxy nennt Tandoor manchmal http statt https
+            antwort = self.anfrage("GET", ziel.raw_path.decode().lstrip("/"))
+        else:
+            try:
+                antwort = httpx.get(ziel, timeout=30)
+            except httpx.HTTPError:
+                return None
+        return antwort.content if antwort.status_code == 200 else None
+
+    def vorschaubild(self, nummer):
+        """Das Bild eines Rezepts, klein genug für eine Übersicht."""
+        daten = self.bild(nummer)
+        try:
+            bild = Image.open(io.BytesIO(daten)) if daten else None
+            if bild:
+                bild.thumbnail((800, 800))
+                return encode_jpeg(bild)
+        except (OSError, Image.DecompressionBombError):
+            pass
+        return None
 
     def importieren(self, zip_daten, namen):
         """Gibt ([(id, Name, ob neu)], Fehlertext) zurück."""
@@ -116,13 +204,8 @@ class Tandoor:
     def kochbuecher(self):
         """Nur die eigenen: In geteilte lässt Tandoor nur den Besitzer Rezepte legen."""
         ich = next((e["user"]["id"] for e in self.lesen("api/user-preference/")), None)
-        buecher, nummer = [], 1
-        while True:
-            seite = self.lesen(f"api/recipe-book/?order_field=id&page_size=200&page={nummer}")
-            buecher += [{"id": b["id"], "name": b["name"]} for b in seite["results"] if b["created_by"]["id"] == ich]
-            if not seite.get("next"):
-                return sorted(buecher, key=lambda b: b["name"].casefold())
-            nummer += 1
+        buecher = [{"id": b["id"], "name": b["name"]} for b in self.alle("api/recipe-book/?order_field=id") if b["created_by"]["id"] == ich]
+        return sorted(buecher, key=lambda b: b["name"].casefold())
 
     def einsortieren(self, eintraege, name):
         """Legt Rezepte [(id, Name)] in ein Kochbuch und das Buch selbst an, falls es fehlt. Löscht und ändert nichts.

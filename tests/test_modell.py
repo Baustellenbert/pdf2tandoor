@@ -11,7 +11,7 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import bilder as b  # noqa: E402
 import modell as m  # noqa: E402
-import rezept2tandoor as r  # noqa: E402
+import auswertung  # noqa: E402
 
 SCHEMA = {"type": "object", "required": ["x"], "properties": {"x": {"type": "integer"}}}
 
@@ -79,7 +79,7 @@ class LMStudio(unittest.TestCase):
         self.modelle(eintrag("gemma"))
         b.ask_text("p", SCHEMA, "gemma", self.host)
         b.ask_vision("p", [Image.new("RGB", (10, 10))], SCHEMA, "gemma", self.host)
-        self.assertEqual(r.ask_model(r.PROMPT + "x" * r.MAX_PART, SCHEMA, "gemma", self.host), {"x": 1})
+        self.assertEqual(auswertung.ask_model(auswertung.PROMPT + "x" * auswertung.MAX_PART, SCHEMA, "gemma", self.host), {"x": 1})
         self.assertEqual(self.pfade(), ["load", "completions", "completions", "completions"])
         self.assertEqual(self.server.log[0][1], {"model": "gemma", "context_length": m.KONTEXT})
         self.assertTrue(self.server.log[2][1]["messages"][0]["content"][1]["image_url"]["url"].startswith("data:image/jpeg;base64,"))
@@ -99,6 +99,13 @@ class LMStudio(unittest.TestCase):
         self.frage()
         self.assertEqual(self.pfade(), ["unload", "load", "completions"])
         self.assertEqual([len(e["loaded_instances"]) for e in self.server.liste["models"]], [1, 1])
+
+    def test_anderes_modell_ersetzt_das_eigene_nicht_das_fremde(self):
+        self.modelle(eintrag("gemma"), eintrag("qwen"), eintrag("fremd", [("fremd", 20000)]))
+        self.frage()
+        self.frage("qwen")
+        self.assertEqual([len(e["loaded_instances"]) for e in self.server.liste["models"]], [0, 1, 1])
+        self.assertEqual(m.GELADEN, ["qwen"])
 
     def test_inzwischen_entladen(self):
         self.modelle(eintrag("gemma"))
@@ -128,11 +135,11 @@ class LMStudio(unittest.TestCase):
         for key, text in (("fehlt", "fehlt das Modell"), ("klein", "zu kleines Kontextfenster")):
             with self.assertRaisesRegex(m.ModellFehler, text):
                 self.frage(key)
-        with self.assertRaisesRegex(r.RezeptFehler, "nicht erreichbar"):
-            r.ask_model("p", SCHEMA, "gemma", "http://127.0.0.1:9")
+        with self.assertRaisesRegex(m.RezeptFehler, "nicht erreichbar"):
+            auswertung.ask_model("p", SCHEMA, "gemma", "http://127.0.0.1:9")
         self.server.wahl = {"finish_reason": "length", "message": {"content": '{"x"'}}
-        with self.assertRaises(r.ZuLang):
-            r.ask_model("p", SCHEMA, "gemma", self.host)
+        with self.assertRaises(m.ZuLang):
+            auswertung.ask_model("p", SCHEMA, "gemma", self.host)
         self.server.wahl = {"finish_reason": "stop", "message": {"content": "hallo"}}
         with self.assertRaisesRegex(m.ModellFehler, "verwertbare"):
             self.frage()

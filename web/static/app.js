@@ -1,4 +1,5 @@
-// Oberfläche der Web-App, ohne Bibliothek und ohne Bauschritt. Ansichten: Anmeldung, Liste (#/), Rezept (#/rezept/…), Einstellungen.
+// Oberfläche der Web-App, ohne Bibliothek und ohne Bauschritt. Ansichten: Anmeldung, Liste (#/), Rezept (#/rezept/…),
+// Rezepte in Tandoor (#/tandoor, #/tandoor/…), Einstellungen.
 
 const inhalt = document.getElementById("inhalt");
 const kopf = document.getElementById("kopf");
@@ -14,7 +15,7 @@ function h(name, eigenschaften = {}, ...kinder) {
     else if (k in el && k !== "list") el[k] = w;
     else if (w !== false && w != null) el.setAttribute(k, w === true ? "" : w);
   }
-  el.append(...kinder.flat().filter((k) => k != null && k !== false));
+  el.append(...kinder.flat(Infinity).filter((k) => k != null && k !== false));
   return el;
 }
 
@@ -78,7 +79,7 @@ function kopfzeile(titel, zurueck) {
   document.title = titel === "Rezepte" ? "Rezept2Tandoor" : `${titel} – Rezept2Tandoor`;
   kopf.hidden = false;
   kopf.replaceChildren(
-    zurueck ? h("a", { href: "#/", className: "symbol", "aria-label": "Zurück zur Liste" }, "‹") : h("span", { className: "symbol" }),
+    zurueck ? h("a", { href: zurueck === true ? "#/" : zurueck, className: "symbol", "aria-label": "Zurück zur Liste" }, "‹") : h("span", { className: "symbol" }),
     h("h1", {}, titel),
     zurueck ? h("span", { className: "symbol" }) : h("a", { href: "#/einstellungen", className: "symbol", "aria-label": "Einstellungen" }, "⚙"),
   );
@@ -92,6 +93,18 @@ function frage(titel, felder, ja) {
     document.body.append(fenster);
     fenster.showModal();
   });
+}
+
+/** Wartet auf eine Aufgabe, die auf dem Server im Hintergrund läuft, und zeigt so lange in feld, wie weit sie ist. */
+async function abwarten({ aufgabe }, feld) {
+  for (;;) {
+    const stand = await api(`/tandoor/aufgaben/${aufgabe}`);
+    if (stand.fehler) throw new Fehler(stand.fehler);
+    if (stand.fertig) return stand.ergebnis;
+    feld.replaceChildren(h("span", { className: "kreisel", "aria-hidden": "true" }), stand.meldung);
+    await new Promise((weiter) => setTimeout(weiter, 1000));
+    if (!feld.isConnected) throw new Fehler("Läuft im Hintergrund weiter");
+  }
 }
 
 // --- Anmeldung ---
@@ -115,14 +128,14 @@ let naechsterBlick, letzterStand;
 function liste() {
   kopfzeile("Rezepte");
   letzterStand = null;
-  const link = h("input", { type: "url", inputMode: "url", placeholder: "Link zu Reel, Short oder TikTok", "aria-label": "Link zum Video", autocomplete: "off" });
+  const link = h("textarea", { rows: 1, placeholder: "Links zu Reels, Shorts, TikToks oder Rezeptseiten", "aria-label": "Links zu Rezepten, je Zeile einer", oninput: () => wachsen(link) });
   const eintraege = h("div", { id: "eintraege" });
   const fuss = h("div", { id: "fuss" });
   inhalt.replaceChildren(
     h("section", { className: "karte" },
       h("form", { className: "reihe", noValidate: true, onsubmit: (e) => {
         e.preventDefault();
-        tun(async () => { if (await linkSenden(link.value)) link.value = ""; }, e.submitter);
+        tun(async () => { if (await linkSenden(link.value, true)) link.value = ""; wachsen(link); }, e.submitter);
       } }, link, h("button", { className: "haupt" }, "Lesen")),
       h("div", { className: "reihe" },
         dateiwahl("Foto aufnehmen", "image/*", false, dateienSenden, { capture: "environment" }),
@@ -131,9 +144,9 @@ function liste() {
   return listeLaden();
 }
 
-async function linkSenden(text) {
+async function linkSenden(text, liste = false) {
   if (!text.trim()) return false;
-  melden((await api("/links", "POST", { text })).meldung);
+  melden((await api("/links", "POST", { text, liste })).meldung);
   await listeLaden();
   return true;
 }
@@ -180,10 +193,10 @@ async function listeLaden() {
   naechsterBlick = setTimeout(listeLaden, pause);
 }
 
-const leer = () => h("p", { className: "leer" }, "Noch keine Rezepte. Füge oben einen Link ein, fotografiere eine Kochbuchseite oder teile ein Video mit dieser App.");
+const leer = () => h("p", { className: "leer" }, "Noch keine Rezepte. Füge oben einen Link ein, fotografiere eine Kochbuchseite oder teile ein Video oder eine Rezeptseite mit dieser App.");
 
 function auftragsKarte(a) {
-  if (a.stand === "fertig") return h("section", { className: "karte liste" }, a.rezepte.map((r) => rezeptZeile(a, r)));
+  if (a.stand === "fertig") return h("section", { className: "karte liste" }, a.rezepte.map((r) => rezeptZeile(a, r)), a.meldung && h("p", { className: "fehlertext" }, a.meldung));
   const fehler = a.stand === "fehler";
   return h("section", { className: "karte auftrag" + (fehler ? " gescheitert" : "") },
     h("div", { className: "reihe" }, a.stand === "laeuft" && h("span", { className: "kreisel", "aria-hidden": "true" }),
@@ -198,15 +211,24 @@ function rezeptZeile(a, r) {
   return h("a", { href: `#/rezept/${a.id}/${r.id}`, className: "zeile" },
     r.bild > 0 ? h("img", { src: `/api/rezepte/${a.id}/${r.id}/bild?v=${r.bild}`, alt: "", loading: "lazy" }) : h("span", { className: "ohnebild", "aria-hidden": "true" }, "🍽"),
     h("span", { className: "breit" }, h("strong", {}, r.name), h("small", {}, a.titel)),
-    r.gesendet ? h("span", { className: "marke gut" }, "In Tandoor") : r.hinweise > 0 && h("span", { className: "marke achtung" }, `${r.hinweise} prüfen`));
+    r.gesendet ? h("span", { className: "marke gut" }, "In Tandoor") : r.schon_da ? h("span", { className: "marke achtung" }, "Gibt es schon?") : r.hinweise > 0 && h("span", { className: "marke achtung" }, `${r.hinweise} prüfen`));
 }
 
 function sendeLeiste(stand) {
-  const offen = stand.auftraege.flatMap((a) => a.rezepte).filter((r) => !r.gesendet).length;
-  if (!offen) return [];
-  return [h("div", { className: "leiste" },
-    stand.tandoor && knopf(offen === 1 ? "An Tandoor senden" : `Alle ${offen} an Tandoor senden`, async () => { await senden(null); await listeLaden(); }, "haupt"),
-    h("a", { href: "/api/zip", download: "tandoor-import.zip", className: "knopf" }, "Als ZIP sichern"))];
+  const offen = stand.auftraege.flatMap((a) => a.rezepte).filter((r) => !r.gesendet);
+  const doppelt = offen.filter((r) => r.schon_da);
+  const alleSenden = async () => {
+    if (doppelt.length && !await frage("Gibt es schon in Tandoor?", [h("p", {}, "Zu diesen Rezepten gibt es dort etwas mit gleichem oder ähnlichem Namen:"),
+      h("ul", {}, doppelt.map((r) => h("li", {}, r.name))), h("p", { className: "leise" }, "Tippe ein Rezept in der Liste an, um das vorhandene zu sehen.")], "Trotzdem senden")) return;
+    await senden(null);
+    await listeLaden();
+  };
+  return [
+    offen.length > 0 && h("div", { className: "leiste" },
+      stand.tandoor && knopf(offen.length === 1 ? "An Tandoor senden" : `Alle ${offen.length} an Tandoor senden`, alleSenden, "haupt"),
+      h("a", { href: "/api/zip", download: "tandoor-import.zip", className: "knopf" }, "Als ZIP sichern")),
+    stand.tandoor && h("p", { className: "mitte" }, h("a", { href: "#/tandoor" }, "Rezepte in Tandoor prüfen")),
+  ].filter(Boolean);
 }
 
 async function senden(rezepte) {
@@ -216,6 +238,16 @@ async function senden(rezepte) {
   if (e.neu) saetze.push(e.neu === 1 ? "1 Rezept ist in Tandoor" : `${e.neu} Rezepte sind in Tandoor`);
   if (e.vorhanden.length) saetze.push(`Gab es dort schon: ${e.vorhanden.join(", ")}`);
   melden([...saetze, ...e.fehler].join(". ") || "Tandoor hat nichts angenommen", e.fehler.length > 0 || !saetze.length);
+}
+
+/** Zeigt ein Rezept aus Tandoor zum Vergleichen. */
+function vorhandenesRezept(v) {
+  return h("details", { className: "vorhanden" },
+    h("summary", {}, v.bild ? h("img", { src: `/api/tandoor/rezepte/${v.id}/bild`, alt: "", loading: "lazy" }) : h("span", { className: "ohnebild", "aria-hidden": "true" }, "🍽"),
+      h("span", { className: "breit" }, h("strong", {}, v.name), h("small", {}, `${v.zutaten.length} Zutaten, ${v.portionen} ${v.portionen === 1 ? "Portion" : "Portionen"}${v.minuten ? `, ${v.minuten} min` : ""}`))),
+    h("ul", {}, v.zutaten.map((z) => h("li", {}, z))),
+    h("ol", {}, v.schritte.map((s) => h("li", {}, s))),
+    h("a", { href: v.adresse, target: "_blank", rel: "noreferrer", className: "knopf" }, "In Tandoor öffnen"));
 }
 
 // --- Rezept ---
@@ -236,6 +268,7 @@ async function rezeptAnsicht(auftrag, kennung) {
     offen = false;
     try {
       const antwort = await api(pfad, "PUT", { recipe: r, kochbuch: stand.kochbuch });
+      if (r.name !== verglichen) vorhandeneZeigen();
       anzeige.textContent = antwort.gesendet ? "Gesichert, in Tandoor ändert sich nichts mehr" : "Gesichert";
     } catch (e) {
       offen = true;
@@ -255,6 +288,29 @@ async function rezeptAnsicht(auftrag, kennung) {
     const zahl = Math.round(e.target.valueAsNumber);
     if (zahl >= min) { r[feld] = zahl; geaendert(); }
   } }));
+
+  // Was es in Tandoor unter diesem Namen schon gibt
+  const vorhandene = h("div", {});
+  let verglichen;
+  async function vorhandeneZeigen() {
+    verglichen = r.name;
+    const gefunden = await api(pfad + "/vorhandene").catch((e) => { melden(e.message, true); return []; });
+    const gleich = gefunden.some((v) => v.gleich);
+    vorhandene.replaceChildren(...(gefunden.length ? [h("section", { className: "karte hinweise" }, h("h2", {}, gleich ? "Gibt es schon in Tandoor" : "Ähnliches gibt es schon in Tandoor"),
+      gefunden.map(vorhandenesRezept),
+      gleich && h("p", { className: "leise" }, "Gleiche Namen überspringt Tandoor. Willst du beide behalten, ändere hier den Namen."))] : []));
+  }
+
+  async function neuLesen() {
+    const modelle = (await api("/modelle")).filter((m) => m.geeignet && m.name !== stand.modell);
+    if (!modelle.length) return melden("In LM Studio gibt es kein anderes passendes Modell", true);
+    const wahl = h("select", { "aria-label": "Modell" }, modelle.map((m) => h("option", { value: m.name }, m.name + (m.sieht ? "" : " (ohne Bildverständnis)"))));
+    if (!await frage("Mit anderem Modell lesen", [stand.modell && h("p", {}, `Bisher gelesen mit ${stand.modell}.`), wahl,
+      h("p", { className: "leise" }, "Die bisherige Fassung bleibt, du kannst danach zwischen beiden wechseln.")].filter(Boolean), "Lesen")) return;
+    await speichern();
+    await api(`/auftraege/${auftrag}/neu-lesen`, "POST", { modell: wahl.value });
+    location.hash = "#/";
+  }
 
   // Bild
   const bildfeld = h("div", { className: "bild" });
@@ -349,7 +405,7 @@ async function rezeptAnsicht(auftrag, kennung) {
   tagsZeigen();
 
   const beschreibung = h("textarea", { value: r.description, oninput: () => { r.description = beschreibung.value; geaendert(); wachsen(beschreibung); } });
-  inhalt.replaceChildren(
+  inhalt.replaceChildren(vorhandene,
     stand.hints.length > 0 && h("details", { className: "karte hinweise", open: true }, h("summary", {}, stand.hints.length === 1 ? "1 Hinweis" : `${stand.hints.length} Hinweise`),
       h("ul", {}, stand.hints.map((t) => h("li", {}, t)))) || "",
     h("section", { className: "karte" }, bildfeld,
@@ -358,12 +414,17 @@ async function rezeptAnsicht(auftrag, kennung) {
       h("div", { className: "vier" }, zahlfeld("servings", "Portionen", 1), h("label", {}, "Einheit", textfeld(r, "servings_text", "Einheit der Portionen", { placeholder: "Portionen" })),
         zahlfeld("working_time", "Arbeit (min)", 0), zahlfeld("waiting_time", "Warten (min)", 0)),
       h("label", {}, "Kochbuch", h("input", { value: stand.kochbuch ?? "", placeholder: KEIN_BUCH, oninput: (e) => { stand.kochbuch = e.target.value.trim() || null; geaendert(); } })),
-      stand.link && h("p", {}, h("a", { href: stand.link, target: "_blank", rel: "noreferrer" }, "Video ansehen"))),
+      stand.link && h("p", {}, h("a", { href: stand.link, target: "_blank", rel: "noreferrer" }, "Original ansehen")),
+      h("div", { className: "reihe" }, knopf("Mit anderem Modell lesen", neuLesen), stand.andere_fassung && knopf(`Zur Fassung von ${stand.andere_fassung}`, async () => {
+        await speichern();
+        location.hash = `#/rezept/${auftrag}/${(await api(`/auftraege/${auftrag}/tauschen`, "POST")).rezept}`;
+      })),
+      stand.modell && h("p", { className: "leise" }, `Gelesen mit ${stand.modell}`)),
     schritte,
     h("section", { className: "karte" }, h("h2", {}, "Schlagwörter"), tagfeld, tagNeu, h("datalist", { id: "vokabular" }, Object.values(stand.tags).flat().map((t) => h("option", { value: t }))),
       stand.tag_info && h("p", { className: "leise" }, stand.tag_info)),
     h("div", { className: "leiste" },
-      stand.gesendet ? h("span", { className: "marke gut" }, "In Tandoor") : knopf("An Tandoor senden", async () => { await speichern(); await senden([kennung]); await rezeptAnsicht(auftrag, kennung); }, "haupt"),
+      stand.gesendet ? (stand.versand?.id ? h("a", { href: `#/tandoor/${stand.versand.id}`, className: "marke gut" }, "In Tandoor, Nährwerte ansehen") : h("span", { className: "marke gut" }, "In Tandoor")) : knopf("An Tandoor senden", async () => { await speichern(); await senden([kennung]); await rezeptAnsicht(auftrag, kennung); }, "haupt"),
       knopf("ZIP", async () => { await speichern(); location.href = `/api/zip?rezept=${kennung}`; }),
       knopf("Entfernen", async () => {
         if (!await frage("Eintrag entfernen?", [h("p", {}, "Alle Rezepte aus dieser Quelle verschwinden hier aus der Liste. In Tandoor bleibt alles, wie es ist.")], "Entfernen")) return;
@@ -374,6 +435,7 @@ async function rezeptAnsicht(auftrag, kennung) {
       }), anzeige));
   schritteZeigen();
   wachsen(beschreibung);
+  if (!stand.gesendet) vorhandeneZeigen();
 }
 
 function wachsen(feld) {
@@ -389,6 +451,81 @@ function mengeLesen(text) {
   if (!text) return null;
   const m = text.match(/^(?:(\d+(?:\.\d+)?)|(?:(\d+)\s+)?(\d+)\s*\/\s*([1-9]\d*))$/);
   return m ? (m[1] ? +m[1] : +(m[2] ?? 0) + m[3] / m[4]) : undefined;
+}
+
+// --- Rezepte in Tandoor ---
+
+async function sammlung() {
+  kopfzeile("Tandoor prüfen", true);
+  const fortschritt = h("p", { className: "leise", role: "status" });
+  const ergebnis = h("div", {});
+  const starten = async () => {
+    const stand = await abwarten(await api("/tandoor/pruefung", "POST"), fortschritt);
+    zeigen(stand);
+  };
+  const zeigen = (stand) => {
+    fortschritt.textContent = stand.zeit ? `${stand.anzahl} Rezepte geprüft am ${new Date(stand.zeit * 1000).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" })}` : "";
+    if (!stand.zeit) return;
+    const arten = new Map();
+    for (const f of stand.rezepte.flatMap((r) => r.funde)) arten.set(f.art, (arten.get(f.art) ?? 0) + 1);
+    const liste = h("section", { className: "karte liste" });
+    const filtern = (art) => liste.replaceChildren(...stand.rezepte.filter((r) => !art || r.funde.some((f) => f.art === art)).map((r) =>
+      h("a", { href: `#/tandoor/${r.id}`, className: "zeile" }, h("span", { className: "breit" }, h("strong", {}, r.name), h("small", {}, r.funde.filter((f) => !art || f.art === art).map((f) => f.text).join(" · "))))));
+    filtern("");
+    const gruppen = (titel, liste) => liste.length > 0 && h("details", { className: "karte" }, h("summary", {}, `${titel} (${liste.length})`), h("ul", {}, liste.map((g) => h("li", {}, g.join(" / ")))),
+      h("p", { className: "leise" }, "Zusammenführen geht in Tandoor, dort bei der Zutat oder Einheit im Menü."));
+    ergebnis.replaceChildren(...[
+      stand.rezepte.length ? h("label", { className: "karte" }, "Zeige", h("select", { onchange: (e) => filtern(e.target.value) },
+        h("option", { value: "" }, `Alles (${stand.rezepte.length} Rezepte)`), [...arten].map(([art, n]) => h("option", { value: art }, `${FUNDE[art] ?? art} (${n})`)))) : h("p", { className: "leer" }, "Alles ordentlich."),
+      stand.rezepte.length > 0 && liste, gruppen("Zutaten mit mehreren Schreibweisen", stand.zutaten), gruppen("Einheiten mit mehreren Schreibweisen", stand.einheiten)].filter(Boolean));
+  };
+  inhalt.replaceChildren(h("section", { className: "karte" }, h("p", {}, "Geht alle Rezepte in deinem Tandoor durch und zeigt, wo etwas fehlt oder unordentlich ist. Dabei wird nichts geändert."),
+    h("div", { className: "reihe" }, knopf("Jetzt prüfen", starten, "haupt")), fortschritt), ergebnis);
+  zeigen(await api("/tandoor/pruefung"));
+}
+
+const FUNDE = { doppelt: "Vielleicht doppelt", bild: "Kein Bild", tags: "Keine Schlagwörter", zeit: "Keine Zeitangabe", zutaten: "Zutaten fehlen", anleitung: "Keine Zubereitung",
+  zuordnung: "Zutaten nicht auf Schritte verteilt", menge: "Mengen unklar", zeichen: "Kaputte Zeichen", naehrwerte: "Nährwerte unvollständig" };
+
+async function sammlungsRezept(nummer) {
+  kopfzeile("In Tandoor", "#/tandoor");
+  const r = await api(`/tandoor/rezepte/${nummer}`);
+  const bereich = h("div", {});
+  const tabelle = (werte) => werte.length ? h("table", {}, werte.map((w) => h("tr", {}, h("th", { scope: "row" }, w.name), h("td", {}, `${w.vollstaendig ? "" : "mindestens "}${w.portion.toLocaleString("de-DE")} ${w.einheit}`))))
+    : h("p", { className: "leise" }, "Noch keine eingetragen.");
+  const werte = h("div", {}, tabelle(r.werte));
+
+  const vorschlagen = async () => {
+    const v = await abwarten(await api(`/tandoor/rezepte/${nummer}/naehrwerte/vorschlag`, "POST"), bereich);
+    bereich.replaceChildren(vorschlagsFormular(v));
+  };
+  function vorschlagsFormular(v) {
+    const zutaten = v.zutaten.map((z) => ({ food: z.food, feld: h("select", { "aria-label": `Eintrag für ${z.name}` }, h("option", { value: "" }, "Nicht eintragen"),
+      z.auswahl.map((a) => h("option", { value: a.fdc_id, selected: a.fdc_id === z.fdc_id }, a.text))), name: z.name, auswahl: z.auswahl }));
+    const gewichte = v.gewichte.map((g) => ({ ...g, feld: h("input", { value: g.gramm == null ? "" : String(g.gramm).replace(".", ","), inputMode: "decimal", placeholder: "?", "aria-label": `Gramm für 1 ${g.einheit ?? "Stück"} ${g.name}` }) }));
+    if (!zutaten.length && !gewichte.length) return h("p", {}, v.teilweise.length ? `Nur zum Teil eingetragen und deshalb unberührt: ${v.teilweise.join(", ")}.` : "Es fehlt nichts.");
+    return h("div", {},
+      v.neue_arten.length > 0 && h("p", {}, `Legt in Tandoor diese Nährwertarten an oder verknüpft sie: ${v.neue_arten.join(", ")}.`),
+      zutaten.length > 0 && [h("h3", {}, "Eintrag in der US-Datenbank"), zutaten.map((z) => h("label", {}, z.name, z.auswahl.length ? z.feld : h("span", { className: "leise" }, "nichts gefunden")))],
+      gewichte.length > 0 && [h("h3", {}, "Geschätzte Gewichte, bitte prüfen"), gewichte.map((g) => h("label", { className: "gewicht" }, h("span", { className: "breit" }, `1 ${g.einheit ?? "Stück"} ${g.name} in Gramm`), g.feld)),
+        gewichte.some((g) => !g.einheit) && h("p", { className: "leise" }, "Wo keine Einheit steht, trägt die App „Stück“ ein, sonst kann Tandoor nicht rechnen.")],
+      v.teilweise.length > 0 && h("p", { className: "leise" }, `Schon teilweise eingetragen und deshalb unberührt: ${v.teilweise.join(", ")}.`),
+      h("p", { className: "leise" }, "Die Angaben gelten in Tandoor für alle Rezepte mit diesen Zutaten."),
+      h("div", { className: "reihe" }, knopf("In Tandoor eintragen", async () => {
+        const wahl = { zutaten: zutaten.filter((z) => z.feld.value).map((z) => ({ food: z.food, fdc_id: +z.feld.value })),
+          gewichte: gewichte.map((g) => ({ food: g.food, zutaten: g.zutaten, gramm: mengeLesen(g.feld.value) })).filter((g) => g.gramm > 0) };
+        const e = await abwarten(await api(`/tandoor/rezepte/${nummer}/naehrwerte`, "POST", wahl), bereich);
+        werte.replaceChildren(tabelle(e.werte));
+        bereich.replaceChildren(e.hinweise.length ? h("ul", {}, e.hinweise.map((t) => h("li", {}, t))) : h("p", {}, "Eingetragen."));
+      }, "haupt")));
+  }
+
+  inhalt.replaceChildren(
+    h("section", { className: "karte" }, h("h2", {}, r.name), r.bild && h("img", { className: "gross", src: `/api/tandoor/rezepte/${r.id}/bild`, alt: `Foto: ${r.name}` }),
+      h("a", { href: r.adresse, target: "_blank", rel: "noreferrer", className: "knopf" }, "In Tandoor öffnen")),
+    r.funde.length ? h("section", { className: "karte hinweise" }, h("h2", {}, "Das fällt auf"), h("ul", {}, r.funde.map((f) => h("li", {}, f.text)))) : h("section", { className: "karte" }, "Alles ordentlich."),
+    h("section", { className: "karte" }, h("h2", {}, "Nährwerte je Portion"), werte, knopf("Fehlendes ergänzen", vorschlagen),
+      h("p", { className: "leise" }, "Die Werte kommen aus der Datenbank des US-Landwirtschaftsministeriums. Dorthin gehen nur die Namen der Zutaten auf Englisch. Vorhandene Werte ändert die App nicht."), bereich));
 }
 
 // --- Einstellungen ---
@@ -419,6 +556,7 @@ async function einstellungen() {
     h("section", { className: "karte" }, h("h2", {}, "Bilder"),
       h("label", { className: "schalter" }, h("input", { type: "checkbox", checked: e.bildersuche, onchange: (x) => { e.bildersuche = x.target.checked; sichern(); } }), "Fehlende Bilder im Netz suchen"),
       h("p", { className: "leise" }, "Dafür geht der Name des Gerichts an Wikimedia Commons und Openverse, sonst nichts.")),
+    benachrichtigungen(),
     h("section", { className: "karte" }, h("h2", {}, "Teilen vom Handy"),
       h("p", {}, h("strong", {}, "Android: "), "App installieren, dann steht sie beim Teilen in Instagram, YouTube und TikTok zur Wahl."),
       h("p", {}, h("strong", {}, "iPhone: "), "Apple lässt Web-Apps nicht ins Teilen-Menü. Ein Kurzbefehl übernimmt das, einmal anlegen genügt:"),
@@ -442,6 +580,31 @@ async function einstellungen() {
         await einstellungen();
       }), e.cookies && knopf("Löschen", async () => { await api("/cookies", "DELETE"); await einstellungen(); }))),
     h("div", { className: "reihe" }, knopf("Abmelden", async () => { await api("/abmelden", "POST"); anmeldung(); })));
+}
+
+/** An- und Abschalten gilt nur für das Gerät, auf dem man es tut. */
+function benachrichtigungen() {
+  const feld = h("div", {});
+  const zeichnen = async () => {
+    if (!("PushManager" in window) || !("serviceWorker" in navigator)) {
+      return feld.replaceChildren(h("p", {}, isSecureContext ? "Auf dem iPhone geht das erst, wenn die App auf dem Home-Bildschirm liegt und von dort geöffnet ist." : "Dafür muss die App über https:// laufen."));
+    }
+    const { pushManager } = await navigator.serviceWorker.ready;
+    const abo = await pushManager.getSubscription();
+    feld.replaceChildren(h("div", { className: "reihe" }, abo
+      ? [knopf("Ausschalten", async () => { await api("/push/abmelden", "POST", abo.toJSON()); await abo.unsubscribe(); await zeichnen(); }), knopf("Probe senden", () => api("/push/probe", "POST"))]
+      : knopf("Einschalten", async () => {
+        if (await Notification.requestPermission() !== "granted") throw new Fehler("Benachrichtigungen sind für diese App im Handy ausgeschaltet");
+        const { schluessel } = await api("/push");
+        const neu = await pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: schluessel }).catch(() => { throw new Fehler("Der Browser lässt Benachrichtigungen hier nicht zu"); });
+        await api("/push", "PUT", neu.toJSON());
+        await api("/push/probe", "POST");
+        await zeichnen();
+      })));
+  };
+  tun(zeichnen);
+  return h("section", { className: "karte" }, h("h2", {}, "Benachrichtigungen"), h("p", {}, "Meldet sich auf diesem Gerät, wenn ein Rezept fertig ist oder nicht gelesen werden konnte."), feld,
+    h("p", { className: "leise" }, "Zustellen tun das Google, Apple oder Mozilla, je nach Browser. Der Inhalt ist verschlüsselt."));
 }
 
 // --- Installieren ---
@@ -470,7 +633,7 @@ async function zeigen() {
   speichern = async () => {};
   scrollTo(0, 0);
   const [, ansicht, auftrag, rezept] = location.hash.split("/");
-  await tun(() => (ansicht === "rezept" ? rezeptAnsicht(auftrag, rezept) : ansicht === "einstellungen" ? einstellungen() : liste()));
+  await tun(() => (ansicht === "rezept" ? rezeptAnsicht(auftrag, rezept) : ansicht === "tandoor" ? (auftrag ? sammlungsRezept(auftrag) : sammlung()) : ansicht === "einstellungen" ? einstellungen() : liste()));
 }
 
 async function starten() {
@@ -494,5 +657,8 @@ addEventListener("drop", (e) => {
   e.preventDefault();
   if (e.dataTransfer.files.length && document.getElementById("eintraege")) tun(() => dateienSenden([...e.dataTransfer.files]));
 });
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+  navigator.serviceWorker.addEventListener("message", (e) => { if (e.data.ziel) location.hash = new URL(e.data.ziel, location.origin).hash || "#/"; });
+}
 starten();

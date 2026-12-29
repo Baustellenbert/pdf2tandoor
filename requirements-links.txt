@@ -1,0 +1,13 @@
+# Für Links zu Videos und Rezeptseiten und für Tandoor, dazu alles aus requirements.txt. Braucht Python ab 3.10.
+-r requirements.txt
+recipe-scrapers==15.15.1
+# yt-dlp hält das Programm selbst aktuell (siehe videos.py), deno braucht es für YouTube
+yt-dlp[default,curl-cffi]==2026.12.12
+deno==2.9.10
+faster-whisper==1.2.1
+# Bild und Ton zerlegen. Ab 18 kann faster-whisper 1.2.1 keinen Ton mehr öffnen
+av==17.1.0
+# Verbindung zu Tandoor
+httpx==0.29.0
+# "zweihundert Gramm" wird "200 Gramm"
+text2num==3.1.0

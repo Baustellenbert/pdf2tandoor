@@ -81,6 +81,7 @@ struct Rezept: Codable, Equatable {
     var `internal`: Bool
     var servings: Int
     var servings_text: String
+    var source_url: String?     // bei Rezepten aus Links
 
     /// So heißt in tags.py der Tag, zu dem die Engine einen Schritt mit Ersatz für das Fleisch anhängt.
     static let vorschlag = "vegetarisch möglich"
@@ -216,9 +217,10 @@ struct Ergebnis: Codable, Equatable, Identifiable {
     var photo_source: BildQuelle?      // gesetzt, wenn das Bild aus dem Netz stammt
     var hints: [String]
     var tag_info: String
+    var modell: String?                // welches Modell gelesen hat
     var versand: Versand?              // gesetzt, sobald das Rezept in Tandoor ist. Die Engine kennt das Feld nicht.
 
-    enum CodingKeys: CodingKey { case recipe, photo, photo_source, hints, tag_info }
+    enum CodingKeys: CodingKey { case recipe, photo, photo_source, hints, tag_info, modell }
 
     /// Für den Export: leere Zutaten entfernen, Reihenfolge neu nummerieren.
     var bereinigt: Ergebnis {

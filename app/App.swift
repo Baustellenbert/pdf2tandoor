@@ -4,8 +4,14 @@ import UniformTypeIdentifiers
 final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor static let ablage = Ablage()
 
+    func applicationDidFinishLaunching(_ notification: Notification) { NSApp.servicesProvider = self }
+
     func application(_ application: NSApplication, open urls: [URL]) {
         Self.ablage.annehmen(urls)
+    }
+    /// Menü „Dienste“ in jeder App, siehe NSServices in Info.plist.
+    @MainActor @objc func rezeptLesen(_ inhalt: NSPasteboard, userData: String, error: AutoreleasingUnsafeMutablePointer<NSString>) {
+        Self.ablage.linkAnnehmen(inhalt.string(forType: .URL) ?? inhalt.string(forType: .string) ?? "")
     }
     func applicationWillTerminate(_ notification: Notification) { Self.ablage.aufraeumen() }
 
@@ -29,6 +35,7 @@ struct Rezept2TandoorApp: App {
         Window("Rezept2Tandoor", id: "haupt") {
             Hauptfenster().environmentObject(AppDelegate.ablage)
                 .environmentObject(AppDelegate.ablage.bilder).environmentObject(AppDelegate.ablage.nachruesten)
+                .environmentObject(AppDelegate.ablage.sammlung)
         }
         .defaultSize(width: 980, height: 700)
         .commands {
@@ -36,9 +43,11 @@ struct Rezept2TandoorApp: App {
                 Button("Tandoor verbinden …") { AppDelegate.ablage.zugangOffen = true }.keyboardShortcut(",")
             }
             CommandGroup(after: .newItem) {
+                Button("Links hinzufügen …") { AppDelegate.ablage.linkOffen = true }.keyboardShortcut("l")
                 Button("Kochbuch wählen …") { AppDelegate.ablage.kochbuchOffen = true }.keyboardShortcut("k")
                 Button("Gesendete aus der Liste entfernen") { AppDelegate.ablage.gesendeteEntfernen() }
                 Button("Bilder für Tandoor …") { AppDelegate.ablage.bilder.offen = true }.keyboardShortcut("b")
+                Button("Rezepte in Tandoor prüfen …") { AppDelegate.ablage.sammlung.offen = true }.keyboardShortcut("p", modifiers: [.command, .shift])
                 Button("Openverse-Konto …") { AppDelegate.ablage.bilder.kontoOffen = true }
                 Toggle("Bilder im Netz suchen", isOn: Binding(get: { AppDelegate.ablage.bilder.imNetz }, set: { AppDelegate.ablage.bilder.imNetz = $0 }))
             }
@@ -49,6 +58,7 @@ struct Rezept2TandoorApp: App {
 struct Hauptfenster: View {
     @EnvironmentObject var ablage: Ablage
     @EnvironmentObject var bilder: BildSucher
+    @EnvironmentObject var sammlung: Sammlung
     @State private var oeffnen = false
     @State private var darueber = false
 
@@ -56,7 +66,7 @@ struct Hauptfenster: View {
         NavigationSplitView {
             List(selection: $ablage.auswahl) {
                 ForEach(ablage.auftraege) { auftrag in
-                    AuftragZeile(auftrag: auftrag)
+                    AuftragZeile(auftrag: auftrag, schonDa: auftrag.ergebnisse.contains { !ablage.vorhandene($0).isEmpty })
                         .contextMenu {
                             if auftrag.gesendet { Button("Noch einmal senden") { ablage.erneutSenden(auftrag.id) }.disabled(ablage.sendet) }
                             Button("Entfernen") { ablage.entfernen(auftrag.id) }
@@ -73,9 +83,10 @@ struct Hauptfenster: View {
                 ContentUnavailableView {
                     Label("Rezepte hierher ziehen", systemImage: "square.and.arrow.down")
                 } description: {
-                    Text("PDFs, Scans oder Fotos")
+                    Text("PDFs, Scans, Fotos oder Links zu Reels, Shorts, TikToks und Rezeptseiten")
                 } actions: {
                     Button("Dateien auswählen …") { oeffnen = true }.buttonStyle(.borderedProminent)
+                    Button("Links hinzufügen …") { ablage.linkOffen = true }
                 }
             }
         }
@@ -90,6 +101,8 @@ struct Hauptfenster: View {
         } isTargeted: { darueber = $0 }
         .toolbar {
             ToolbarItem { Button("Hinzufügen", systemImage: "plus") { oeffnen = true }.help("PDFs oder Bilder hinzufügen") }
+            ToolbarItem { Button("Links hinzufügen", systemImage: "link") { ablage.linkOffen = true }.help("Reels, Shorts, TikToks oder Rezeptseiten lesen") }
+            ToolbarItem { Button("Rezepte in Tandoor prüfen", systemImage: "checklist") { sammlung.offen = true }.help("Lücken und Doppeltes in Tandoor finden, Nährwerte ergänzen") }
             ToolbarItem { Button("Bilder für Tandoor", systemImage: "photo.on.rectangle") { bilder.offen = true }.help("Rezepte in Tandoor ohne Bild finden und mit Bildern versehen") }
             ToolbarItem {
                 Button("Als ZIP sichern", systemImage: "square.and.arrow.down") { ablage.sichern() }
@@ -106,9 +119,17 @@ struct Hauptfenster: View {
         }
         .navigationSubtitle(untertitel)
         .sheet(isPresented: $ablage.zugangOffen) { ZugangAnsicht() }
+        .sheet(isPresented: $ablage.linkOffen) { LinkAnsicht() }
         .sheet(isPresented: $ablage.kochbuchOffen) { KochbuchAnsicht() }
         .sheet(isPresented: $bilder.offen) { NachruestAnsicht() }
         .sheet(isPresented: $bilder.kontoOffen) { OpenverseAnsicht() }
+        .sheet(isPresented: $sammlung.offen) { SammlungAnsicht() }
+        .confirmationDialog("Gibt es schon in Tandoor?", isPresented: .init(get: { ablage.doppeltFrage != nil }, set: { if !$0 { ablage.doppeltFrage = nil } })) {
+            Button("Trotzdem senden") { ablage.senden(auchDoppelte: true) }
+            Button("Abbrechen", role: .cancel) {}
+        } message: {
+            Text("Zu diesen Rezepten gibt es dort etwas mit gleichem oder ähnlichem Namen: \((ablage.doppeltFrage ?? []).joined(separator: ", ")). Das vorhandene steht oben beim jeweiligen Rezept.")
+        }
         .sheet(item: .init(get: { ablage.seitenFragen.first }, set: { _ in })) { SeitenAnsicht(frage: $0).interactiveDismissDisabled() }
         .bildHinweise(bilder)
         .alert(sendeTitel, isPresented: .init(get: { ablage.gesendet != nil }, set: { if !$0 { ablage.gesendet = nil } })) {
@@ -146,7 +167,7 @@ struct Hauptfenster: View {
 
     private var nichtBereit: Bool { ablage.anzahlRezepte == 0 || ablage.offen > 0 || ablage.sendet || bilder.suchtFuerNeue }
     private var wartegrund: String {
-        ablage.sendet ? "Die Rezepte werden gerade gesendet" : ablage.offen > 0 ? "Erst müssen alle Dateien ausgewertet sein"
+        ablage.sendet ? "Die Rezepte werden gerade gesendet" : ablage.offen > 0 ? "Erst muss alles ausgewertet sein"
             : bilder.suchtFuerNeue ? "Erst muss die Bildsuche fertig sein, oder du brichst sie bei den Rezepten ab" : "Noch keine Rezepte"
     }
 
@@ -199,6 +220,7 @@ struct Hauptfenster: View {
 
 struct AuftragZeile: View {
     let auftrag: Auftrag
+    let schonDa: Bool
 
     var body: some View {
         HStack {
@@ -218,6 +240,8 @@ struct AuftragZeile: View {
             case .fertig:
                 if auftrag.erledigt {
                     Image(systemName: "paperplane.circle.fill").foregroundStyle(.green)
+                } else if schonDa {
+                    Image(systemName: "doc.on.doc.fill").foregroundStyle(.orange).help("Gibt es wohl schon in Tandoor")
                 } else if auftrag.ergebnisse.contains(where: { !$0.hints.isEmpty }) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 } else {
@@ -230,7 +254,7 @@ struct AuftragZeile: View {
     private var untertitel: String {
         switch auftrag.stand {
         case .wartet: "Wartet"
-        case .laeuft: "Wird gelesen …"
+        case .laeuft: auftrag.fortschritt ?? "Wird gelesen …"
         case .fehler: "Nicht verarbeitet"
         case .fertig: auftrag.ergebnisse.contains(where: \.mussGesendetWerden) ? auftrag.titel : "In Tandoor · \(auftrag.titel)"
         }
@@ -278,7 +302,8 @@ struct AuftragAnsicht: View {
             VStack(spacing: 12) {
                 ProgressView()
                 Text(auftrag.titel).font(.headline)
-                Text("Wird gelesen, das dauert etwa 1 bis 2 Minuten").foregroundStyle(.secondary)
+                Text(auftrag.fortschritt ?? "Wird gelesen").foregroundStyle(.secondary)
+                Text("Das dauert etwa 1 bis 3 Minuten").font(.caption).foregroundStyle(.secondary)
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         case .fehler(let text):
             ContentUnavailableView {
@@ -289,8 +314,9 @@ struct AuftragAnsicht: View {
             }
         case .fertig:
             Form {
+                Section { anderesModell }
                 ForEach($auftrag.ergebnisse) { $ergebnis in
-                    RezeptFelder(ergebnis: $ergebnis, original: auftrag.kopien) {
+                    RezeptFelder(ergebnis: $ergebnis, original: auftrag.originale) {
                         let id = ergebnis.id
                         if auftrag.ergebnisse.count == 1 { ablage.entfernen(auftrag.id) }
                         else { auftrag.ergebnisse.removeAll { $0.id == id } }
@@ -300,238 +326,24 @@ struct AuftragAnsicht: View {
             .formStyle(.grouped)
         }
     }
-}
 
-struct RezeptFelder: View {
-    @Binding var ergebnis: Ergebnis
-    let original: [URL]
-    let entfernen: () -> Void
-
-    var body: some View {
-        Section {
-            TextField("Name", text: $ergebnis.recipe.name)
-            LabeledContent("Portionen") {
-                HStack {
-                    TextField("Anzahl", value: $ergebnis.recipe.servings, format: .number).frame(width: 60)
-                    TextField("Einheit", text: $ergebnis.recipe.servings_text, prompt: Text("z. B. Personen")).frame(width: 160)
-                }.labelsHidden()
-            }
-            LabeledContent("Minuten") {
-                HStack {
-                    Text("Arbeit").foregroundStyle(.secondary)
-                    TextField("Arbeitszeit", value: $ergebnis.recipe.working_time, format: .number).frame(width: 60)
-                    Text("Warten").foregroundStyle(.secondary)
-                    TextField("Wartezeit", value: $ergebnis.recipe.waiting_time, format: .number).frame(width: 60)
-                }.labelsHidden()
-            }
-            TagFeld(rezept: $ergebnis.recipe, info: ergebnis.tag_info)
-            BildFeld(ergebnis: $ergebnis)
-        } header: {
+    private var anderesModell: some View {
+        LabeledContent(auftrag.ergebnisse.first?.modell.map { "Gelesen mit \(name($0))" } ?? "Gelesen") {
             HStack {
-                Text(ergebnis.recipe.name).font(.title2.bold())
-                Spacer()
-                Button("Original ansehen") { original.forEach { NSWorkspace.shared.open($0) } }
-                Button("Entfernen", role: .destructive, action: entfernen)
-            }
-        }
-        if !ergebnis.hints.isEmpty {
-            Section("Bitte prüfen") {
-                ForEach(ergebnis.hints, id: \.self) { hinweis in
-                    Label { Text(hinweis) } icon: {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                if let andere = auftrag.vorher.first {
+                    Button(andere.modell.map { "Zur Fassung von \(name($0))" } ?? "Zur anderen Fassung") { auftrag.tauschen() }
+                }
+                Menu("Mit anderem Modell lesen") {
+                    ForEach(ablage.modelle.filter { $0.geeignet && $0.schluessel != auftrag.ergebnisse.first?.modell }) { modell in
+                        Button(modell.zusatz.isEmpty ? modell.name : "\(modell.name) (\(modell.zusatz))") { ablage.neuLesen(auftrag.id, mit: modell.schluessel) }
                     }
                 }
+                .fixedSize()
+                .help("Die bisherige Fassung bleibt, du kannst danach zwischen beiden wechseln")
             }
-        }
-        if !ergebnis.recipe.steps.isEmpty {
-            // Stehen alle Zutaten im ersten Schritt, bleibt es bei einer einzigen Liste
-            if ergebnis.recipe.zutatenGetrennt {
-                ForEach(ergebnis.recipe.steps.indices, id: \.self) { schritt in
-                    ZutatenAbschnitt(ergebnis: $ergebnis, schritt: schritt, getrennt: true)
-                }
-                Section {
-                    Button("Alle Zutaten in den ersten Schritt legen", systemImage: "arrow.up.to.line") { ergebnis.recipe.zutatenZusammenlegen() }
-                        .buttonStyle(.borderless)
-                }
-            } else {
-                ZutatenAbschnitt(ergebnis: $ergebnis, schritt: 0, getrennt: false)
-            }
-        }
-        Section("Zubereitung") {
-            ForEach($ergebnis.recipe.steps) { $schritt in
-                VStack(alignment: .leading) {
-                    if !schritt.name.isEmpty { Text(schritt.name).font(.headline) }
-                    TextField("Schritt", text: $schritt.instruction, axis: .vertical).labelsHidden()
-                }
-            }
-        }
-    }
-}
-
-struct TagFeld: View {
-    @EnvironmentObject var ablage: Ablage
-    @Binding var rezept: Rezept
-    let info: String
-    @State private var eigener = ""
-
-    var body: some View {
-        LabeledContent("Tags") {
-            VStack(alignment: .trailing, spacing: 8) {
-                Umbruch {
-                    ForEach(rezept.keywords, id: \.name) { tag in
-                        HStack(spacing: 4) {
-                            Text(tag.name)
-                            Button("\(tag.name) entfernen", systemImage: "xmark") { rezept.tagEntfernen(tag.name) }
-                                .labelStyle(.iconOnly).buttonStyle(.borderless).imageScale(.small)
-                        }
-                        .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(.quaternary, in: Capsule())
-                    }
-                }
-                HStack {
-                    if !ablage.tagAuswahl.isEmpty {
-                        Menu("Tag hinzufügen") {
-                            ForEach(ablage.tagAuswahl) { gruppe in
-                                Menu(gruppe.name) {
-                                    ForEach(gruppe.tags.filter { tag in !rezept.keywords.contains { $0.name == tag } }, id: \.self) { tag in
-                                        Button(tag) { rezept.tagHinzufuegen(tag) }
-                                    }
-                                }
-                            }
-                        }.fixedSize()
-                    }
-                    TextField("Eigener Tag", text: $eigener, prompt: Text("Eigener Tag"))
-                        .labelsHidden().frame(width: 130)
-                        .onSubmit {
-                            rezept.tagHinzufuegen(eigener)
-                            eigener = ""
-                        }
-                }
-                if !info.isEmpty {
-                    Text(info).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
-                }
-            }
-        }
-    }
-}
-
-/// Ordnet die Tags nebeneinander an und bricht in die nächste Zeile um, rechtsbündig wie die übrigen Felder.
-struct Umbruch: Layout {
-    var abstand: CGFloat = 6
-
-    private func zeilen(_ subviews: Subviews, breite: CGFloat) -> [(inhalt: [(LayoutSubview, CGSize)], breite: CGFloat, hoehe: CGFloat)] {
-        var ergebnis: [(inhalt: [(LayoutSubview, CGSize)], breite: CGFloat, hoehe: CGFloat)] = []
-        for ansicht in subviews {
-            let groesse = ansicht.sizeThatFits(.unspecified)
-            if let letzte = ergebnis.last, letzte.breite + abstand + groesse.width <= breite {
-                let i = ergebnis.count - 1
-                ergebnis[i].inhalt.append((ansicht, groesse))
-                ergebnis[i].breite += abstand + groesse.width
-                ergebnis[i].hoehe = max(letzte.hoehe, groesse.height)
-            } else {
-                ergebnis.append(([(ansicht, groesse)], groesse.width, groesse.height))
-            }
-        }
-        return ergebnis
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let alle = zeilen(subviews, breite: proposal.width ?? .infinity)
-        return CGSize(width: alle.map(\.breite).max() ?? 0,
-                      height: alle.map(\.hoehe).reduce(0, +) + abstand * CGFloat(max(0, alle.count - 1)))
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var y = bounds.minY
-        for zeile in zeilen(subviews, breite: bounds.width) {
-            var x = bounds.maxX - zeile.breite
-            for (ansicht, groesse) in zeile.inhalt {
-                ansicht.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(groesse))
-                x += groesse.width + abstand
-            }
-            y += zeile.hoehe + abstand
-        }
-    }
-}
-
-/// Die Zutaten eines Schritts. Stehen Zutaten in mehreren Schritten, gibt es je Schritt einen Abschnitt.
-struct ZutatenAbschnitt: View {
-    @Binding var ergebnis: Ergebnis
-    let schritt: Int
-    let getrennt: Bool
-
-    var body: some View {
-        if ergebnis.recipe.steps.indices.contains(schritt) {
-            Section {
-                ForEach($ergebnis.recipe.steps[schritt].ingredients) { $zutat in
-                    let liste = ergebnis.recipe.steps[schritt].ingredients
-                    let i = liste.firstIndex { $0.id == zutat.id } ?? 0
-                    let id = zutat.id
-                    ZutatZeile(zutat: $zutat, aktuell: schritt, schritte: schritte,
-                               kannHoch: i > 0, kannRunter: i < liste.count - 1,
-                               verschieben: { ergebnis.recipe.zutatVerschieben(id, nach: $0) },
-                               ruecken: { ergebnis.recipe.zutatRuecken(id, um: $0) },
-                               entfernen: { ergebnis.recipe.steps[schritt].ingredients.removeAll { $0.id == id } })
-                }
-                Button("Zutat hinzufügen", systemImage: "plus") { ergebnis.recipe.zutatAnlegen(in: schritt) }
-                    .buttonStyle(.borderless)
-            } header: {
-                Text(getrennt ? "Zutaten · \(ergebnis.recipe.schrittTitel(schritt))" : "Zutaten")
-            }
+            .disabled(ablage.sendet)
         }
     }
 
-    private var schritte: [String] {
-        (ergebnis.recipe.steps.indices).map { ergebnis.recipe.schrittTitel($0) }
-    }
-}
-
-struct ZutatZeile: View {
-    @Binding var zutat: Zutat
-    let aktuell: Int
-    let schritte: [String]
-    let kannHoch: Bool
-    let kannRunter: Bool
-    let verschieben: (Int) -> Void
-    let ruecken: (Int) -> Void
-    let entfernen: () -> Void
-    @State private var menge = ""
-
-    var body: some View {
-        HStack {
-            if zutat.is_header {
-                TextField("Überschrift", text: $zutat.note).font(.headline)
-            } else {
-                TextField("Menge", text: $menge, prompt: Text("Menge"))
-                    .frame(width: 60)
-                    .onAppear { menge = zutat.mengeText }
-                    .onChange(of: menge) { zutat.mengeText = menge }
-                TextField("Einheit", text: $zutat.einheitText, prompt: Text("Einheit")).frame(width: 100)
-                TextField("Zutat", text: $zutat.nameText, prompt: Text("Zutat"))
-                TextField("Notiz", text: $zutat.note, prompt: Text("Notiz")).foregroundStyle(.secondary)
-            }
-            Menu {
-                Button("Nach oben", systemImage: "arrow.up") { ruecken(-1) }.disabled(!kannHoch)
-                Button("Nach unten", systemImage: "arrow.down") { ruecken(1) }.disabled(!kannRunter)
-                if schritte.count > 1 {
-                    Divider()
-                    Menu("In anderen Schritt") {
-                        ForEach(schritte.indices.filter { $0 != aktuell }, id: \.self) { s in
-                            Button(schritte[s]) { verschieben(s) }
-                        }
-                    }
-                }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("Verschieben und sortieren")
-            Button("Zutat entfernen", systemImage: "minus.circle", action: entfernen)
-                .labelStyle(.iconOnly).buttonStyle(.borderless)
-        }
-        .labelsHidden()
-        .multilineTextAlignment(.leading)
-    }
+    private func name(_ schluessel: String) -> String { ablage.modelle.first { $0.schluessel == schluessel }?.name ?? schluessel }
 }

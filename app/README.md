@@ -44,32 +44,6 @@ xcode-select --install
 
 Es öffnet sich ein Fenster, das die Installation anbietet. Danach den Befehl `xcode-select -p` noch einmal ausführen.
 
-### Homebrew
-
-Prüfen:
-
-```bash
-brew --version
-```
-
-Eine Zeile mit `Homebrew` und einer Versionsnummer heißt: vorhanden. Fehlt es, findest du den Installationsbefehl auf [brew.sh](https://brew.sh). Auf einem Mac mit Apple-Chip landet Homebrew unter `/opt/homebrew`, auf einem Intel-Mac unter `/usr/local`.
-
-### Python 3.12
-
-Prüfen:
-
-```bash
-/opt/homebrew/bin/python3.12 --version
-```
-
-Erwartet wird `Python 3.12.…`. Fehlt es, installieren:
-
-```bash
-brew install python@3.12
-```
-
-Auf einem Intel-Mac liegt Python unter `/usr/local/bin/python3.12`. Siehe dazu [Einstellungen des Skripts](#6-einstellungen-des-skripts).
-
 ### LM Studio und ein Modell
 
 LM Studio ist das Programm, das das Sprachmodell ausführt. Die App spricht mit ihm über `http://localhost:1234`, das Modell läuft also auf deinem Mac.
@@ -106,15 +80,15 @@ Das Skript läuft in vier Schritten:
 
 | Schritt | Was passiert |
 |---|---|
-| `1/4 Werkzeug verpacken` | Legt im Ordner `BAU` (standardmäßig ein neuer temporärer Ordner) eine eigene Python-Umgebung an, installiert `requirements.txt` und PyInstaller und packt `rezept2tandoor.py` damit in ein Programm. Dafür lädt es Pakete aus dem Internet. Die Pip-Ausgaben sind unterdrückt, bei diesem Schritt bleibt es deshalb länger still. |
+| `1/4 Engine mit eigenem Python zusammenstellen` | Holt mit [uv](https://docs.astral.sh/uv/) ein eigenständiges Python 3.12 in den Ordner `BAU` (standardmäßig ein neuer temporärer Ordner) und installiert dort `requirements-links.txt`. An dem Python auf deinem Mac ändert sich nichts. Alles kommt aus dem Internet, bei diesem Schritt bleibt es deshalb länger still. |
 | `2/4 Symbol zeichnen` | Zeichnet das App-Symbol mit `symbol.swift` und erzeugt daraus `AppIcon.icns`. |
 | `3/4 App kompilieren` | Übersetzt die Swift-Dateien in `app/` mit `swiftc`. Ziel ist macOS 14.0. |
-| `4/4 Zusammensetzen` | Baut das App-Paket `Rezept2Tandoor.app`, legt das Werkzeug unter `Contents/Resources/werkzeug` ab und signiert die App ad hoc. Diese Signatur gilt nur auf diesem Mac, es gibt kein Entwicklerzertifikat. |
+| `4/4 Zusammensetzen` | Baut das App-Paket `Rezept2Tandoor.app`, legt Python und Engine unter `Contents/Resources` ab und signiert die App ad hoc. Diese Signatur gilt nur auf diesem Mac, es gibt kein Entwicklerzertifikat. |
 
 Am Ende erscheint diese Ausgabe:
 
 ```
-1/4 Werkzeug verpacken
+1/4 Engine mit eigenem Python zusammenstellen
 2/4 Symbol zeichnen
 3/4 App kompilieren
 4/4 Zusammensetzen
@@ -146,18 +120,14 @@ Wie du die App benutzt, steht im [README im Hauptordner](../README.md#benutzung)
 
 ## 6. Einstellungen des Skripts
 
-Das Skript liest drei Umgebungsvariablen. Du setzt sie vor den Befehl, ohne `export`:
+Das Skript liest zwei Umgebungsvariablen. Du setzt sie vor den Befehl, ohne `export`:
 
 | Variable | Standard | Wofür | Beispiel |
 |---|---|---|---|
-| `PYTHON` | `/opt/homebrew/bin/python3.12` | Python, mit dem die Werkzeug-Umgebung angelegt wird | `PYTHON=/usr/local/bin/python3.12 app/bauen.sh` |
-| `BAU` | ein neuer temporärer Ordner | Zwischenstand des Baus, also die Python-Umgebung und Zwischenprodukte | `BAU="$HOME/Library/Caches/rezept2tandoor-bau" app/bauen.sh` |
+| `BAU` | ein neuer temporärer Ordner | Zwischenstand des Baus, also Python, heruntergeladene Pakete und Zwischenprodukte | `BAU="$HOME/Library/Caches/rezept2tandoor-bau" app/bauen.sh` |
 | `ZIEL` | `../Rezept2Tandoor.app`, also `~/pdf2tandoor/Rezept2Tandoor.app` | Ort, an dem die fertige App landet | `ZIEL="$HOME/Desktop/Rezept2Tandoor.app" app/bauen.sh` |
 
-Mehrere Variablen gehen zusammen, zum Beispiel `PYTHON=/usr/local/bin/python3.12 BAU="$HOME/Library/Caches/rezept2tandoor-bau" app/bauen.sh`.
-
-- **`PYTHON`**: Der Standardpfad gilt für Macs mit Apple-Chip. Auf einem Intel-Mac liegt Homebrew unter `/usr/local`, dort musst du den Pfad angeben. Das Skript-Kommentar nennt Python ab 3.10. Den Standard 3.12 habe ich geprüft, andere Versionen nicht.
-- **`BAU`**: Das Skript räumt den Ordner nicht auf. Der Standardordner bleibt also nach jedem Bau liegen. Legst du `BAU` selbst fest, wird die Python-Umgebung beim nächsten Bau wiederverwendet, geänderte Versionen aus `requirements.txt` installiert das Skript dabei nach. Im Test sparte die Wiederverwendung etwa 8 Sekunden.
+- **`BAU`**: Das Skript räumt den Ordner nicht auf. Der Standardordner bleibt also nach jedem Bau liegen. Legst du `BAU` selbst fest, muss der nächste Bau die Pakete nicht noch einmal laden.
 - **`ZIEL`**: Das Skript löscht, was am Zielort liegt, bevor es die neue App dorthin schreibt, und fragt nicht nach. Das passiert erst in Schritt 4. Scheitert der Bau vorher, bleibt eine vorhandene App unangetastet. Zeige `ZIEL` deshalb nur dann auf einen Ort mit einer vorhandenen App, wenn du sie ersetzen willst.
 
 ## 7. Aktualisieren
@@ -185,9 +155,6 @@ Nach einem Update fragt macOS eventuell nach dem Zugriff auf den Schlüsselbund.
 
 Diese Fälle habe ich aus dem Skript belegt oder selbst nachgestellt.
 
-**`…/python3.12: No such file or directory` bei `1/4`**
-Python 3.12 liegt nicht am Standardpfad. Installiere es mit `brew install python@3.12` oder gib den Pfad an, etwa `PYTHON=/usr/local/bin/python3.12 app/bauen.sh`. Dazu gehört `PYTHON` in [Einstellungen des Skripts](#6-einstellungen-des-skripts). Den Fall habe ich mit einem falschen Pfad nachgestellt.
-
 **Eine Meldung von `xcrun` bei `2/4` oder davor**
 Die Command Line Tools fehlen oder sind nicht erreichbar. Installiere sie mit `xcode-select --install` und starte den Bau neu. Ich habe das mit einem ungültigen `DEVELOPER_DIR` nachgestellt, nicht auf einem Mac ohne Tools. Die genaue Meldung dort kann anders aussehen.
 
@@ -202,18 +169,19 @@ Wähle ein kleineres Modell oder entlade in LM Studio andere Modelle.
 
 ## Grenzen
 
-**Geprüft:**
+**Geprüft** auf einem Mac mini (M4 Pro) mit macOS 27.3:
 
-- Ein frischer Klon in einem temporären Ordner, gebaut mit dem Standard und mit eigenen Einstellungen (`PYTHON`, `BAU`, `ZIEL`).
-- Der Fehlerfall mit falschem Python-Pfad und der Fehlerfall mit ungültigem `DEVELOPER_DIR`.
-- Die gebaute App startete mit `open` und lief mehrere Sekunden, danach habe ich sie wieder beendet.
+- Bau aus einem frischen Klon mit eigenem `BAU`. Die fertige App ist etwa 530 MB groß, weil sie ihr eigenes Python mitbringt.
+- Die Swift-Tests und die Python-Tests mit dem Python der App.
+- Lesen mit LM Studio und Gemma 4 12B: ein YouTube Short, ein TikTok, eine Rezeptseite und ein Instagram-Reel ohne Rezept. Short, TikTok und Rezeptseite auch mit Qwen 3.5 4B.
+- Die App startet und läuft.
 
 **Nicht geprüft:**
 
-- **Ein echtes LM Studio.** Die Anbindung ist gegen einen nachgebauten Server getestet.
-- **Intel-Macs.** Der Pfad für Homebrew ist dort `/usr/local`, und ich habe den Bau auf einem Intel-Mac nicht versucht.
-- **Ältere macOS-Versionen.** Gebaut habe ich auf macOS 27.2 mit Apple-Chip. Das Skript setzt das Mindestsystem auf macOS 14.0. Ob die App auf macOS 14 bis 26 läuft, habe ich nicht geprüft. Ob eine unter macOS 27 gebaute App auf älterem macOS startet, ebenfalls nicht. Baue deshalb am besten auf dem Mac, auf dem die App laufen soll.
-- **Einen frischen Mac ohne Vorinstallation.** Der Testmac hatte Homebrew, Python 3.12 und die Command Line Tools bereits. Die Installationsschritte für Homebrew, Python und LM Studio habe ich nicht auf einem leeren Mac nachvollzogen.
-- **Python 3.10, 3.11 und 3.13.** Geprüft ist nur 3.12.
+- **Ein Instagram-Reel mit Rezept.** Das getestete wurde geladen und richtig als „kein Rezept“ erkannt.
+- **Die neuen Fenster von Hand**, also „Rezepte in Tandoor prüfen“, Dubletten und Neulesen in der App. Ihre Funktionen sind über die Engine an einem Tandoor 2.7.9 getestet, die Datenbank für Nährwerte war dabei nachgebaut.
+- **Intel-Macs.**
+- **Ältere macOS-Versionen.** Das Skript setzt das Mindestsystem auf macOS 14.0. Ob die App auf macOS 14 bis 26 läuft, ist nicht geprüft. Baue sie am besten auf dem Mac, auf dem sie laufen soll.
+- **Einen frischen Mac ohne Vorinstallation.** Der Testmac hatte die Command Line Tools und LM Studio schon.
 - **Der erste Start aus „Programme“.** Ich habe die App aus dem Bauordner gestartet, nicht nach dem Verschieben.
 - **Die Schlüsselbund-Abfrage nach einem Update.** Ich habe sie nicht gesehen.

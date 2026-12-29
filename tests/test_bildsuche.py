@@ -10,6 +10,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import bilder as b  # noqa: E402
+import netz  # noqa: E402
 
 _buffer = io.BytesIO()
 Image.new("RGB", (800, 600), "red").save(_buffer, "JPEG")
@@ -61,9 +62,9 @@ class Netzfehler(unittest.TestCase):
     def test_abgebrochene_uebertragung(self):
         antwort = mock.MagicMock()
         antwort.__enter__.return_value.read.side_effect = http.client.IncompleteRead(b"x")
-        with mock.patch.object(b, "check_address"), mock.patch.object(b.time, "sleep"), \
-                mock.patch.object(b._OPENER, "open", return_value=antwort), self.assertRaises(b.OhneNetz):
-            b.fetch("https://example.org/x")
+        with mock.patch.object(netz, "check_address"), mock.patch.object(netz.time, "sleep"), \
+                mock.patch.object(netz._OPENER, "open", return_value=antwort), self.assertRaises(b.OhneNetz):
+            netz.fetch("https://example.org/x")
 
 
 if __name__ == "__main__":
