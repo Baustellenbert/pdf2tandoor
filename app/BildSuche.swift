@@ -22,10 +22,12 @@ final class BildLaeufer {
     private var eingabe: FileHandle?
     private var zeilen: AsyncLineSequence<FileHandle.AsyncBytes>.AsyncIterator?
 
-    func suchen(id: String, name: String, modell: [String]) async throws -> BildAntwort {
+    func suchen(_ aufgabe: BildSucher.Aufgabe, modell: [String]) async throws -> BildAntwort {
         if prozess == nil { try starten(modell) }
         guard let eingabe, var zeilen else { throw Abbruch() }
-        let auftrag = try JSONSerialization.data(withJSONObject: ["id": id, "name": name]) + Data("\n".utf8)
+        var angaben: [String: Any] = ["id": aufgabe.id, "name": aufgabe.name]
+        if !aufgabe.ohne.isEmpty { angaben["ohne"] = aufgabe.ohne }
+        let auftrag = try JSONSerialization.data(withJSONObject: angaben) + Data("\n".utf8)
         try eingabe.write(contentsOf: auftrag)
         let zeile = try await zeilen.next()
         let vonAussenBeendet = prozess == nil      // beenden() lief, während wir gewartet haben
@@ -38,7 +40,6 @@ final class BildLaeufer {
     }
 
     private func starten(_ modell: [String]) throws {
-        signal(SIGPIPE, SIG_IGN)       // ein beendeter Prozess soll beim Schreiben einen Fehler geben, nicht die App beenden
         let p = Werkzeug.prozess(["--bildsuche"] + modell, umgebung: OpenverseKonto.laden()?.umgebung ?? [:])
         let aus = Pipe(), hinein = Pipe()
         p.standardOutput = aus
@@ -73,6 +74,7 @@ final class BildSucher: ObservableObject {
     struct Aufgabe: Equatable {
         var ziel: Ziel
         var name: String
+        var ohne: [String] = []     // Seiten abgelehnter Bilder
         var id: String {
             switch ziel {
             case .neu(let id): "n-\(id.uuidString)"
@@ -107,6 +109,7 @@ final class BildSucher: ObservableObject {
     private let laeufer = BildLaeufer()
     private var fehlerInFolge = 0
     private var anmeldungGemeldet = ""
+    private var beendet = false
 
     init(ablage: Ablage) { self.ablage = ablage }
 
@@ -122,20 +125,22 @@ final class BildSucher: ObservableObject {
         for ergebnis in ergebnisse where ergebnis.photo == nil { suchen(ergebnis) }
     }
 
-    func suchen(_ ergebnis: Ergebnis) {
+    /// ohne: `BildQuelle.seite` der Bilder, die der Nutzer schon abgelehnt hat. Trägt das Rezept noch eins davon, bleibt es stehen, bis ein anderes gefunden ist.
+    func suchen(_ ergebnis: Ergebnis, ohne: [String] = []) {
         guard !sucht(ergebnis.id) else { return }
+        let aufgabe = Aufgabe(ziel: .neu(ergebnis.id), name: ergebnis.recipe.name, ohne: ohne)
         guard UserDefaults.standard.bool(forKey: Self.hinweisSchluessel) else {
             hinweisOffen = true
-            wartendeNamen[ergebnis.id] = ergebnis.recipe.name
+            wartende[ergebnis.id] = aufgabe
             return
         }
         stand[ergebnis.id] = .wartet
-        neue.append(Aufgabe(ziel: .neu(ergebnis.id), name: ergebnis.recipe.name))
+        neue.append(aufgabe)
         tandoorUnterbrechen()
         weiter()
     }
 
-    private var wartendeNamen: [UUID: String] = [:]
+    private var wartende: [UUID: Aufgabe] = [:]        // bis der Hinweis beantwortet ist
     /// Was nach dem ersten "Im Netz suchen" weitergehen soll (zum Beispiel "Suche starten" im Nachrüst-Fenster)
     var nachHinweis: (() -> Void)?
 
@@ -146,17 +151,17 @@ final class BildSucher: ObservableObject {
         let danach = nachHinweis
         nachHinweis = nil
         defer { if erlaubt { danach?() } }
-        let wartende = wartendeNamen
-        wartendeNamen = [:]
+        let aufgaben = wartende
+        wartende = [:]
         if !erlaubt {
             imNetz = false
             return
         }
-        for (id, name) in wartende {
+        for (id, aufgabe) in aufgaben {
             stand[id] = .wartet
-            neue.append(Aufgabe(ziel: .neu(id), name: name))
+            neue.append(aufgabe)
         }
-        if !wartende.isEmpty { tandoorUnterbrechen() }
+        if !aufgaben.isEmpty { tandoorUnterbrechen() }
         weiter()
     }
 
@@ -167,14 +172,14 @@ final class BildSucher: ObservableObject {
 
     func abbrechen(_ ergebnis: UUID) {
         neue.removeAll { $0.ziel == .neu(ergebnis) }
-        wartendeNamen[ergebnis] = nil
+        wartende[ergebnis] = nil
         if aktuell?.ziel == .neu(ergebnis) { laeufer.beenden() }
         if stand[ergebnis] == .wartet || stand[ergebnis] == .sucht { stand[ergebnis] = nil }
     }
 
     func alleAbbrechen() {
         neue.removeAll()
-        wartendeNamen = [:]
+        wartende = [:]
         laeufer.beenden()
         for (id, s) in stand where s == .wartet || s == .sucht { stand[id] = nil }
     }
@@ -199,6 +204,7 @@ final class BildSucher: ObservableObject {
     }
 
     func beenden() {
+        beendet = true
         schleife?.cancel()
         laeufer.beenden()
     }
@@ -217,7 +223,7 @@ final class BildSucher: ObservableObject {
     }
 
     private func weiter() {
-        guard schleife == nil, !vorrang, imNetz, naechste() != nil else { return }
+        guard schleife == nil, !beendet, !vorrang, imNetz, naechste() != nil else { return }
         schleife = Task { [weak self] in
             await self?.abarbeiten()
             self?.schleife = nil
@@ -241,7 +247,7 @@ final class BildSucher: ObservableObject {
             aktuell = aufgabe
             if case .neu(let id) = aufgabe.ziel { stand[id] = .sucht }
             do {
-                let antwort = try await laeufer.suchen(id: aufgabe.id, name: aufgabe.name, modell: ablage.modellArgumente())
+                let antwort = try await laeufer.suchen(aufgabe, modell: ablage.modellArgumente())
                 fehlerInFolge = 0
                 ablage.geladenMerken(antwort.geladen)
                 if let text = antwort.anmeldung, !text.isEmpty, text != anmeldungGemeldet {
@@ -280,24 +286,18 @@ final class BildSucher: ObservableObject {
             tandoorErgebnis(id, antwort)
         case .neu(let id):
             neue.removeAll { $0 == aufgabe }
-            guard let ablage else { return }
-            for a in ablage.auftraege.indices {
-                guard let e = ablage.auftraege[a].ergebnisse.firstIndex(where: { $0.id == id }) else { continue }
+            stand[id] = nil
+            ablage?.ergebnisAendern(id) { ergebnis in
                 if let bild = antwort.bild.flatMap({ Data(base64Encoded: $0) }) {
                     // Hat inzwischen jemand selbst ein Bild gesetzt, bleibt das
-                    if ablage.auftraege[a].ergebnisse[e].photo == nil {
-                        ablage.auftraege[a].ergebnisse[e].bildSetzen(bild, quelle: antwort.quelle)
-                    }
-                    stand[id] = nil
+                    if ergebnis.photo == nil || aufgabe.ohne.contains(ergebnis.photo_source?.seite ?? "") { ergebnis.bildSetzen(bild, quelle: antwort.quelle) }
                 } else if !antwort.fehler.isEmpty {
                     stand[id] = .fehler(antwort.grund)
-                    if antwort.fehler == "netz" { meldeFehler(antwort.grund) }
                 } else {
-                    stand[id] = .nichts(antwort.grund)
+                    stand[id] = .nichts(aufgabe.ohne.isEmpty ? antwort.grund : "Kein anderes passendes Foto gefunden")
                 }
-                return
             }
-            stand[id] = nil
+            if antwort.fehler == "netz", stand[id] != nil { meldeFehler(antwort.grund) }
         }
     }
 }

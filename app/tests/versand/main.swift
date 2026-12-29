@@ -1,6 +1,7 @@
-// Prüft das Senden in Paketen, das Importprotokoll, das Aufbewahren der Liste und die Seitenauswahl. Braucht kein Tandoor.
+// Prüft Warteschlange, Senden in Paketen, Importprotokoll, Aufbewahren der Liste, Archiv, Eingaben und das Beenden von Prozessen.
+// Braucht weder Tandoor noch LM Studio.
 // Ausführen (aus dem Ordner app):
-//   xcrun swiftc -swift-version 5 -o "$TMPDIR/versand-test" Modelle.swift Versand.swift Liste.swift LMStudio.swift Links.swift TandoorDaten.swift tests/versand/main.swift
+//   xcrun swiftc -swift-version 5 -o "$TMPDIR/versand-test" Modelle.swift Stellen.swift Versand.swift Sendeplan.swift Liste.swift Warteschlange.swift Archiv.swift Werkzeug.swift LMStudio.swift Links.swift TandoorDaten.swift tests/versand/main.swift
 //   "$TMPDIR/versand-test"
 import Foundation
 
@@ -35,7 +36,7 @@ final class Attrappe {
         pakete.append(rezepte.count)
         var zeilen: [String] = [], doppelt: [String] = [], neu = 0
         for name in rezepte.map(\.tandoorName) {
-            zeilen.append("\(100 + namen.count) - \(name)")
+            zeilen.append("\(100 + namen.count + doppelt.count) - \(name)")
             if namen.contains(name) { doppelt.append(name) } else { namen.append(name); neu += 1 }
         }
         if !doppelt.isEmpty { zeilen.append("Die folgenden Rezepte wurden ignoriert, da sie bereits vorhanden sind: \(doppelt.joined(separator: ", "))") }
@@ -124,6 +125,44 @@ do {
     pruefe(t.namen.last == "Rote Suppe von Oma", "Umbenanntes kommt an")
 }
 
+// Gleiche Namen im selben Paket: Tandoor legt nur das erste an, und das gilt auch hier als neu
+do {
+    let t = Attrappe()
+    var liste = [rezept("Suppe"), rezept("Suppe, rot"), rezept("Suppe")]
+    let a = await senden(&liste, t)
+    pruefe(liste.map { $0.versand?.neu } == [true, true, false], "Das erste ist neu, das zweite übersprungen: \(liste.map { $0.versand?.neu })")
+    pruefe(liste.map { $0.versand?.id } == [100, 101, 102] && a.ergebnis.vorhanden == ["Suppe"], "Jedes mit seiner Nummer: \(a.ergebnis.vorhanden)")
+    pruefe(liste[0].inTandoor && !liste[0].uebersprungen && liste[2].uebersprungen && !liste[2].inTandoor, "Eigener Zustand für Übersprungenes")
+    t.namen = ["Suppe", "Eis"]
+    var alle = [rezept("Suppe"), rezept("Suppe, rot"), rezept("Suppe"), rezept("Eis")]
+    _ = await senden(&alle, t)
+    pruefe(alle.map { $0.versand?.neu } == [false, true, false, false], "Gab es den Namen schon, sind beide übersprungen: \(alle.map { $0.versand?.neu })")
+    // Kommas im Namen: Nur die Zahl neuer Rezepte verrät, dass hier eins fehlt und nicht zwei
+    let stand = Importergebnis.auswerten("1 - A\n2 - B\n3 - A, B\nIgnoriert: A, B\n2 Rezepte importiert.", namen: ["A", "B", "A, B"])
+    pruefe(stand.vorhanden == ["A, B"], "Name mit Komma: \(stand.vorhanden)")
+    // So schreibt es Tandoor 2.7.9
+    let echt = Importergebnis.auswerten("4 - A \n5 - Doppelt \n6 - Doppelt \n7 - Kartoffelsuppe \n8 - Suppe, klar \n9 - Suppe, klar \n10 - Suppe \n\n"
+                                        + "The following recipes were ignored because they already existed: Doppelt, Kartoffelsuppe, Suppe, klar\n\nImported 4 recipes.\n",
+                                        namen: ["A", "Doppelt", "Doppelt", "Kartoffelsuppe", "Suppe, klar", "Suppe, klar", "Suppe"])
+    pruefe(echt.protokoll.map(\.neu) == [true, true, false, false, true, false, true], "Protokoll aus Tandoor: \(echt.protokoll)")
+    let beide = Importergebnis.auswerten("1 - A\n2 - A\nSchon da: A, A\n0 neu", namen: ["A", "A"])
+    pruefe(beide.protokoll.map(\.neu) == [false, false] && beide.vorhanden == ["A", "A"], "Beide übersprungen")
+    let eins = Importergebnis.auswerten("1 - Suppe\n2 - Rote Suppe\nSchon da: Rote Suppe\n1 neu", namen: ["Suppe", "Rote Suppe"])
+    pruefe(eins.protokoll.map(\.neu) == [true, false] && eins.fehler == nil, "Nur der ganze Name")
+    pruefe(Importergebnis.auswerten("1 - A\nERROR x\n1 importiert", namen: ["A", "B"]).fehler == "ERROR x", "Fehler im Protokoll")
+}
+
+// Angeglichene Zutaten gehen hinaus, der Name des Rezepts und die Liste bleiben
+do {
+    let liste = [rezept("Suppe"), rezept("Eis")]
+    var antwort = liste.map(\.recipe)
+    antwort[0].name = "Anders"
+    antwort[0].description = "angeglichen"
+    let neu = liste.mit(antwort)
+    pruefe(neu?.map(\.id) == liste.map(\.id) && neu?.map(\.recipe.name) == ["Suppe", "Eis"] && neu?[0].recipe.description == "angeglichen", "Angeglichenes übernommen")
+    pruefe(liste.mit([antwort[0]]) == nil, "Unvollständige Antwort zählt nicht")
+}
+
 // 5. Fehler im Protokoll: Was fehlt, bleibt offen
 do {
     let rezepte = [rezept("A"), rezept("B")]
@@ -173,10 +212,21 @@ do {
     let weg = liste.removeLast()
     liste[1].ergebnisse[1].recipe.name = "Gurkensalat"
     try speicher.sichern(liste)
-    pruefe(!FileManager.default.fileExists(atPath: speicher.ordner(weg.id).path), "Ordner des entfernten Auftrags ist weg")
+    pruefe(FileManager.default.fileExists(atPath: weg.kopien[0].path), "Entferntes lässt sich noch zurückholen")
+    try speicher.sichern(liste + [weg])
+    speicher.aufraeumen()
+    pruefe(ListenSpeicher(ordner).laden().contains { $0.id == weg.id && FileManager.default.fileExists(atPath: $0.kopien[0].path) }, "Zurückgeholtes bleibt samt Dateien")
+    liste[2].stand = .laeuft        // das Laden eben hat den erledigten Auftrag aufgeräumt
+    try speicher.sichern(liste)
+    liste[2].stand = .fertig
+    try speicher.sichern(liste)
+    pruefe(FileManager.default.fileExists(atPath: speicher.ordner(weg.id).path), "Bis zum Beenden bleiben die Dateien")
     try FileManager.default.createDirectory(at: ordner.appendingPathComponent(UUID().uuidString), withIntermediateDirectories: true)
 
-    let neu = ListenSpeicher(ordner).laden()
+    var erledigt: [UUID] = []
+    let neu = ListenSpeicher(ordner).laden { erledigt.append($0.id) }
+    pruefe(!FileManager.default.fileExists(atPath: speicher.ordner(weg.id).path), "Ordner des entfernten Auftrags ist nach dem Neustart weg")
+    pruefe(erledigt == [liste[2].id], "Erledigtes wird vor dem Löschen gemeldet")
     pruefe(neu.map(\.id) == [liste[0].id, liste[1].id, liste[3].id], "Reihenfolge, ohne Erledigtes")
     pruefe(neu[0].stand == .wartet && neu[0].seiten == "3-5" && neu[0].titel == "offen.pdf (Seiten 3-5)", "Angefangenes wartet wieder")
     pruefe(neu[0].kopien.allSatisfy { FileManager.default.fileExists(atPath: $0.path) }, "Kopie des Originals ist da")
@@ -190,34 +240,273 @@ do {
     video.fortschritt = "Video wird geladen"
     try speicher.sichern([video])
     let wieder = ListenSpeicher(ordner).laden().first { $0.id == video.id }
-    pruefe(wieder?.quellen == ["https://www.instagram.com/reel/abc/"] && wieder?.titel == "Link zu www.instagram.com", "Link übersteht den Neustart")
+    pruefe(wieder?.quellen == ["https://www.instagram.com/reel/abc/"] && wieder?.titel == "Instagram · abc" && wieder?.adresse == "https://www.instagram.com/reel/abc/", "Link übersteht den Neustart")
     pruefe(wieder?.stand == .wartet && wieder?.fortschritt == nil, "Angefangener Link wartet wieder")
 
-    // Einträge von Version 1.4 kennen das Feld link noch nicht
+    // Einträge von Version 1.4 und 1.5: noch keine Fassungen, 1.4 kennt auch das Feld link nicht
     let datei = speicher.ordner(video.id).appendingPathComponent("auftrag.json")
-    var alt = try JSONSerialization.jsonObject(with: Data(contentsOf: datei)) as! [String: Any]
-    alt["link"] = nil
-    try JSONSerialization.data(withJSONObject: alt).write(to: datei)
-    pruefe(ListenSpeicher(ordner).laden().contains { $0.id == video.id && $0.link == nil }, "Alte Liste bleibt lesbar")
+    func alterEintrag(_ felder: [String: Any]) throws -> Auftrag? {
+        let grund: [String: Any] = ["reihe": 0, "dateien": ["file:///tmp/a.pdf"], "kopien": ["1.pdf"], "stand": ["fertig": [String: Any]()]]
+        try JSONSerialization.data(withJSONObject: grund.merging(felder) { $1 }).write(to: datei)
+        return ListenSpeicher(ordner).laden().first { $0.id == video.id }
+    }
+    func json(_ e: Ergebnis) throws -> Any { try JSONSerialization.jsonObject(with: JSONEncoder().encode(e)) }
+    let v14 = try alterEintrag(["ergebnisse": [json(rezept("Suppe"))], "versand": [NSNull()]])
+    pruefe(v14?.ergebnisse.map(\.recipe.name) == ["Suppe"] && v14?.link == nil && v14?.fassungen.count == 1, "Liste von 1.4 bleibt lesbar")
+    let v15 = try alterEintrag(["ergebnisse": [json(rezept("Neu"))], "versand": [NSNull()], "link": "https://youtu.be/abc", "vorher": [json(rezept("Alt"))],
+                                "vorherVersand": [["id": 7, "name": "Alt", "neu": true]]])
+    pruefe(v15?.ergebnisse.map(\.recipe.name) == ["Neu"] && v15?.fassungen.map { $0.ergebnisse[0].recipe.name } == ["Alt", "Neu"], "Liste von 1.5: beide Fassungen")
+    pruefe(v15?.fassungen[0].ergebnisse[0].versand?.id == 7 && v15?.ergebnisse[0].versand == nil, "Versand bleibt bei seiner Fassung")
+    let v15leer = try alterEintrag(["ergebnisse": [Any](), "versand": [Any](), "stand": ["fehler": ["_0": "Kaputt"]], "vorher": [Any](), "vorherVersand": [Any]()])
+    pruefe(v15leer?.stand == .fehler("Kaputt") && v15leer?.ergebnisse.isEmpty == true && v15leer?.fassungen.isEmpty == true, "Gescheitertes von 1.5")
 }
 
-// Neu lesen mit einem anderen Modell: Beide Fassungen bleiben, auch über einen Neustart, und ein Fehlschlag ändert nichts
+// Neu lesen mit anderen Modellen: Alle Fassungen bleiben, auch über einen Neustart, und ein Fehlschlag ändert nichts
 do {
     let ordner = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: ordner) }
-    var alt = rezept("Alt")
+    func fassung(_ name: String, _ modell: String) -> Ergebnis { var e = rezept(name); e.modell = modell; return e }
+    var alt = fassung("Alt", "a")
     alt.versand = Versand(id: 7, name: "Alt", neu: true)
     var auftrag = Auftrag(dateien: [], kopien: [], link: URL(string: "https://youtu.be/abc")!)
-    pruefe(auftrag.gelesen([alt], .fertig) == nil && auftrag.vorher.isEmpty, "Beim ersten Lesen gibt es keine andere Fassung")
+    pruefe(auftrag.gelesen([alt], .fertig) == nil && auftrag.fassungen.count == 1, "Beim ersten Lesen gibt es keine andere Fassung")
     auftrag.modell = "klein"
-    pruefe(auftrag.gelesen([], .fehler("Kaputt")) == "Kaputt", "Der Grund wird gemeldet")
-    pruefe(auftrag.stand == .fertig && auftrag.ergebnisse.map(\.recipe.name) == ["Alt"] && auftrag.modell == nil, "Bisherige Fassung bleibt")
-    pruefe(auftrag.gelesen([rezept("Neu")], .fertig) == nil && auftrag.vorher.map(\.recipe.name) == ["Alt"], "Alte Fassung aufgehoben")
+    pruefe(auftrag.gelesen([], .fehler("Kaputt"), art: .netz) == "Kaputt", "Der Grund wird gemeldet")
+    pruefe(auftrag.stand == .fertig && auftrag.ergebnisse.map(\.recipe.name) == ["Alt"] && auftrag.modell == nil && auftrag.fehlerArt == nil, "Bisherige Fassung bleibt")
+    pruefe(auftrag.gelesen([fassung("Neu", "b")], .fertig) == nil && auftrag.ergebnisse.map(\.recipe.name) == ["Neu"], "Die neue Fassung ist vorn")
+    _ = auftrag.gelesen([fassung("Drei", "c")], .fertig)
+    auftrag.wechseln(zu: auftrag.fassungen[1].id)
+    auftrag.ergebnisse[0].recipe.name = "Bearbeitet"
+    auftrag.wechseln(zu: UUID())
     try ListenSpeicher(ordner).sichern([auftrag])
     var wieder = ListenSpeicher(ordner).laden()[0]
-    wieder.tauschen()
-    pruefe(wieder.ergebnisse.map(\.recipe.name) == ["Alt"] && wieder.ergebnisse[0].versand?.id == 7 && wieder.vorher.map(\.recipe.name) == ["Neu"],
-           "Nach dem Neustart lässt sich zurücktauschen")
+    pruefe(wieder.fassungen.map(\.modell) == ["a", "b", "c"] && wieder.ergebnisse.map(\.recipe.name) == ["Bearbeitet"], "Drei Fassungen und die gewählte nach dem Neustart")
+    wieder.wechseln(zu: wieder.fassungen[0].id)
+    pruefe(wieder.ergebnisse.map(\.recipe.name) == ["Alt"] && wieder.ergebnisse[0].versand?.id == 7, "Zurück zur ersten, mit ihrem Versand")
+    wieder.aendern(wieder.fassungen[2].ergebnisse[0].id) { $0.photo = "x" }
+    pruefe(wieder.fassungen[2].ergebnisse[0].photo == "x" && wieder.ergebnisse[0].photo == nil, "Ein Bild findet auch die nicht gewählte Fassung")
+}
+
+// Warteschlange: Pause ohne Modell, Abbrechen, Entfernen und Fehler
+do {
+    func link(_ n: Int) -> Auftrag { Auftrag(dateien: [], kopien: [], link: URL(string: "https://youtu.be/\(n)")!) }
+    let modellWeg = WerkzeugFehler(errorDescription: "LM Studio antwortet nicht", art: .modell)
+    var liste = [link(1), link(2)], schlange = Warteschlange()
+
+    pruefe(schlange.naechster(liste) == liste[0].id && schlange.naechster(liste) == nil, "Immer nur einer")
+    pruefe(schlange.beginnen(&liste, modellFehlt: "aus") == nil && liste.allSatisfy { $0.stand == .wartet } && schlange.pausiert == "aus", "Ohne Modell wartet alles")
+    pruefe(schlange.naechster(liste) == nil && !schlange.fortsetzen(modellFehlt: "noch aus") && schlange.pausiert == "noch aus", "Bleibt angehalten")
+    pruefe(schlange.fortsetzen(modellFehlt: nil) && schlange.naechster(liste) == liste[0].id, "Geht von selbst weiter")
+    pruefe(schlange.beginnen(&liste, modellFehlt: nil)?.id == liste[0].id && liste[0].stand == .laeuft, "Wird gelesen")
+
+    for _ in 1..<Warteschlange.versuche {
+        pruefe(schlange.beenden(&liste, .failure(modellWeg)) == .wartet && liste[0].stand == .wartet && schlange.pausiert != nil, "Modell fällt aus: wartet")
+        _ = schlange.fortsetzen(modellFehlt: nil)
+        _ = schlange.naechster(liste)
+        _ = schlange.beginnen(&liste, modellFehlt: nil)
+    }
+    pruefe(schlange.beenden(&liste, .failure(modellWeg)) == .gescheitert && liste[0].gescheitert && liste[0].fehlerArt == .modell, "Nicht endlos")
+
+    pruefe(schlange.naechster(liste) == liste[1].id, "Der nächste kommt dran")
+    _ = schlange.beginnen(&liste, modellFehlt: nil)
+    pruefe(schlange.beenden(&liste, .failure(WerkzeugFehler(errorDescription: "Bitte anmelden", art: .anmeldung))) == .gescheitert && liste[1].fehlerArt == .anmeldung, "Fehlerart am Auftrag")
+    schlange.wiederholen(Set(liste.map(\.id)), &liste)
+    pruefe(liste.allSatisfy { $0.stand == .wartet && $0.fehlerArt == nil }, "Alle noch einmal")
+
+    _ = schlange.naechster(liste)
+    pruefe(schlange.anhalten(liste[0].id, &liste) && liste[0].stand == .angehalten, "Angehalten, noch bevor es losging")
+    pruefe(schlange.beginnen(&liste, modellFehlt: nil) == nil && schlange.laufend == nil, "Dann beginnt es auch nicht")
+    pruefe(!schlange.anhalten(liste[1].id, &liste) && liste[1].stand == .angehalten, "Wartendes braucht kein Prozessende")
+    schlange.wiederholen([liste[0].id], &liste)
+    _ = schlange.naechster(liste)
+    _ = schlange.beginnen(&liste, modellFehlt: nil)
+    pruefe(schlange.beenden(&liste, .success([rezept("Suppe")])) == .gelesen && liste[0].stand == .fertig, "Fortgesetzt und gelesen")
+
+    schlange.wiederholen([liste[0].id], &liste, modell: "anderes")
+    _ = schlange.naechster(liste)
+    pruefe(schlange.beginnen(&liste, modellFehlt: nil)?.modell == "anderes", "Neulesen mit anderem Modell")
+    pruefe(schlange.anhalten(liste[0].id, &liste) && liste[0].stand == .fertig && liste[0].modell == nil && liste[0].ergebnisse.count == 1, "Abbruch: bisherige Fassung")
+    pruefe(schlange.beenden(&liste, .failure(modellWeg)) == .verworfen && liste[0].stand == .fertig && schlange.pausiert == nil, "Der abgebrochene Lauf zählt nicht")
+
+    // Während des Nachsehens entfernt
+    schlange.wiederholen([liste[1].id], &liste)
+    _ = schlange.naechster(liste)
+    let weg = liste.entfernen([liste[1].id])
+    pruefe(schlange.beginnen(&liste, modellFehlt: nil) == nil && schlange.laufend == nil && liste.count == 1, "Entferntes wird nicht gelesen")
+    // Entfernt und sofort zurückgeholt, während der alte Lauf noch endet
+    liste.zurueckholen(weg)
+    _ = schlange.naechster(liste)
+    _ = schlange.beginnen(&liste, modellFehlt: nil)
+    pruefe(schlange.verwerfen([liste[1].id]), "Laufendes Lesen muss enden")
+    let laufend = liste.entfernen([liste[1].id])
+    liste.zurueckholen(laufend)
+    pruefe(liste[1].stand == .wartet && schlange.beenden(&liste, .success([rezept("Alt")])) == .verworfen && liste[1].ergebnisse.isEmpty, "Altes Ergebnis zählt nicht")
+    pruefe(schlange.naechster(liste) == liste[1].id, "Zurückgeholtes wird gelesen")
+}
+
+// Entfernen und zurückholen: gleiche Stelle, einzelnes Rezept, letztes Rezept
+do {
+    var liste = (1...4).map { n in
+        var a = Auftrag(dateien: [], kopien: [], link: URL(string: "https://youtu.be/\(n)")!)
+        _ = a.gelesen([rezept("A\(n)"), rezept("B\(n)"), rezept("C\(n)")], .fertig)
+        return a
+    }
+    let ids = liste.map(\.id)
+    let zwei = liste.entfernen([ids[0], ids[2]])
+    pruefe(liste.map(\.id) == [ids[1], ids[3]] && zwei.auftragsIds == [ids[0], ids[2]], "Zwei entfernt")
+    liste.zurueckholen(zwei)
+    pruefe(liste.map(\.id) == ids, "An der alten Stelle zurück")
+    liste.zurueckholen(zwei)
+    pruefe(liste.count == 4, "Zurückholen legt nichts doppelt an")
+    let mitte = liste.rezeptEntfernen(liste[1].ergebnisse[1].id)
+    liste[1].ergebnisse[0].recipe.name = "Geändert"
+    pruefe(mitte?.rezeptId != nil && liste[1].ergebnisse.map(\.recipe.name) == ["Geändert", "C2"], "Ein Rezept entfernt")
+    liste.zurueckholen(mitte!)
+    pruefe(liste[1].ergebnisse.map(\.recipe.name) == ["Geändert", "B2", "C2"], "Rezept zurück, Änderungen bleiben")
+    for _ in 1...2 { _ = liste.rezeptEntfernen(liste[0].ergebnisse[0].id) }
+    let letztes = liste.rezeptEntfernen(liste[0].ergebnisse[0].id)
+    pruefe(liste.count == 3 && letztes?.auftragsIds == [ids[0]] && letztes?.rezeptId == nil, "Mit dem letzten Rezept geht der Auftrag")
+}
+
+// Die Antwort der Engine
+do {
+    func antwort(_ text: String) throws -> Antwort { try JSONDecoder().decode(Antwort.self, from: Data(text.utf8)) }
+    func fehler(_ text: String, _ ende: Int32) -> WerkzeugFehler? {
+        do { _ = try antwort(text).rezepte(ende: ende); return nil } catch { return error as? WerkzeugFehler }
+    }
+    let gut = #"{"results": \#(String(decoding: try JSONEncoder().encode([rezept("Suppe")]), as: UTF8.self)), "geladen": []}"#
+    pruefe(try antwort(gut).rezepte(ende: 0).count == 1, "Vollständige Antwort")
+    pruefe(fehler(gut, 11)?.errorDescription?.contains("unerwartet") == true, "Abgestürzt trotz Antwort")
+    pruefe(fehler(#"{"fortschritt": "Text wird erkannt"}"#, 9)?.errorDescription?.contains("unerwartet") == true, "Harter Abbruch ist kein leeres Ergebnis")
+    pruefe(fehler(#"{"geladen": ["gemma:2"]}"#, 9)?.errorDescription?.contains("unerwartet") == true, "Auch nicht direkt nach dem Laden des Modells")
+    pruefe(fehler(#"{"error": "Abgebrochen", "geladen": ["gemma:2"]}"#, 1)?.errorDescription == "Abgebrochen", "Abgebrochen")
+    pruefe(fehler(#"{"results": []}"#, 0)?.art == .kein_rezept, "Leeres Ergebnis ist ein Fehler")
+    let anmelden = fehler(#"{"error": "Bitte anmelden", "art": "anmeldung", "geladen": []}"#, 1)
+    pruefe(anmelden?.errorDescription == "Bitte anmelden" && anmelden?.art == .anmeldung, "Fehler mit Art")
+    let unbekannt = fehler(#"{"error": "X", "art": "neu"}"#, 1)
+    pruefe(unbekannt?.errorDescription == "X" && unbekannt?.art == nil, "Unbekannte Art stört nicht")
+
+    pruefe(Zwischenzeile(#"{"fortschritt": "Lädt", "anteil": 0.5}"#)?.anteil == 0.5, "Fortschritt mit Anteil")
+    pruefe(Zwischenzeile(#"{"fortschritt": "Lädt", "neu": 1}"#)?.fortschritt == "Lädt", "Unbekannte Felder stören nicht")
+    pruefe(Zwischenzeile(#"{"geladen": ["gemma:2"]}"#)?.geladen == ["gemma:2"], "Geladenes Modell sofort")
+    pruefe(Zwischenzeile(#"{"error": "X", "geladen": ["a"]}"#) == nil && Zwischenzeile("Traceback") == nil && Zwischenzeile("{}") == nil, "Die Antwort ist keine Zwischenzeile")
+    pruefe(Zwischenzeile(#"{"id": "n-1", "bild": null, "grund": "", "fehler": "", "geladen": ["a"]}"#) == nil, "Antwort der Bildsuche auch nicht")
+}
+
+// Was vor dem Senden zu fragen ist
+do {
+    func vorhanden(_ id: Int, _ name: String, gleich: Bool) -> VorhandenesRezept {
+        VorhandenesRezept(id: id, name: name, gleich: gleich, adresse: URL(string: "http://t")!, portionen: 2, minuten: 0, zutaten: [], schritte: [])
+    }
+    var a = Auftrag(dateien: [], kopien: []), b = Auftrag(dateien: [], kopien: []), c = Auftrag(dateien: [], kopien: [])
+    _ = a.gelesen([rezept("Suppe"), rezept("Eis")], .fertig)
+    _ = b.gelesen([rezept("Brot"), rezept("Brot"), rezept("Salat")], .fertig)
+    c.stand = .laeuft
+    b.ergebnisse[2].versand = Versand(id: 5, name: "Salat", neu: true)
+    let liste = [a, b, c]
+    let alles = Sendeplan(liste, .alle)
+    pruefe(alles.senden.map(\.recipe.name) == ["Suppe", "Eis", "Brot", "Brot"], "Alles Fertige, laufendes Lesen stört nicht")
+    pruefe(Sendeplan(liste, .auftrag(a.id)).senden.count == 2 && Sendeplan(liste, .rezept(b.ergebnisse[0].id)).senden.count == 1, "Ein Auftrag, ein Rezept")
+    pruefe(Sendeplan(liste, .rezept(b.ergebnisse[2].id)).leer, "Schon Gesendetes")
+    b.kochbuch = Kochbuch(id: 1, name: "Oma")
+    pruefe(Sendeplan([b], .rezept(b.ergebnisse[2].id)).betroffen == [b.ergebnisse[2].id], "Fehlt nur noch im Kochbuch")
+
+    let nurSuppe = Sendeplan(liste, .rezept(a.ergebnisse[0].id))
+    pruefe(SendeFrage(nurSuppe, gefunden: [a.ergebnisse[0].id: .init(name: "Suppe", rezepte: [])], suchtBild: { _ in false }, fehler: nil) == nil, "Nichts zu fragen")
+    let gefunden: [UUID: Nachgesehen] = [a.ergebnisse[0].id: .init(name: "Suppe", rezepte: [vorhanden(8, "Suppen", gleich: false), vorhanden(9, "Suppe", gleich: true)]),
+                                         a.ergebnisse[1].id: .init(name: "Eis", rezepte: [vorhanden(3, "Eiis", gleich: false)])]
+    let frage = SendeFrage(alles, gefunden: gefunden, suchtBild: { _ in false }, fehler: nil)
+    pruefe(frage?.gleich.map(\.name) == ["Suppe", "Brot"] && frage?.gleich.map(\.vorhanden) == [9, nil] && frage?.aehnlich.map(\.name) == ["Eis"], "Gleiche und ähnliche getrennt")
+    pruefe(frage?.antworten == [.nurNeue, .auchAehnliche], "Beide Antworten")
+    pruefe(frage?.senden(.nurNeue).map(\.recipe.name) == ["Brot", "Brot"] && frage?.senden(.auchAehnliche).map(\.recipe.name) == ["Eis", "Brot", "Brot"], "Was hinausgeht")
+    pruefe(frage?.beschriftung(.nurNeue) == "Nur neue senden (1)" && frage?.beschriftung(.auchAehnliche) == "Auch ähnliche senden (2)", "Knöpfe: \(frage?.beschriftung(.nurNeue) ?? "")")
+
+    a.ergebnisse[0].hints = ["Menge prüfen"]
+    let bedenken = SendeFrage(Sendeplan([a], .alle), gefunden: [:], suchtBild: { $0 == a.ergebnisse[1].id }, fehler: "nicht erreichbar")
+    pruefe(bedenken?.ohneBild == ["Eis"] && bedenken?.ungeprueft == ["Suppe"] && bedenken?.antworten == [.auchAehnliche], "Bild und Hinweise in derselben Frage")
+    pruefe(bedenken?.text.contains("nicht erreichbar") == true && bedenken?.beschriftung(.auchAehnliche) == "Trotzdem senden", "Fehlschlag beim Nachsehen wird gesagt")
+    a.ergebnisse[0].hinweisSetzen("Menge prüfen", geprueft: true)
+    pruefe(SendeFrage(Sendeplan([a], .alle), gefunden: [:], suchtBild: { _ in false }, fehler: nil) == nil, "Abgehaktes fragt nicht mehr")
+
+    pruefe(a.sendestand == .offen && b.sendestand == .teilweise, "Stand des Sendens")
+    a.ergebnisse[0].versand = Versand(id: 9, name: "Suppe", neu: false)
+    a.ergebnisse[1].versand = Versand(id: 10, name: "Eis", neu: true)
+    pruefe(a.sendestand == .uebersprungen && !a.erledigt, "Übersprungenes ist nicht in Tandoor")
+    a.ergebnisse[0].versand?.neu = true
+    pruefe(a.sendestand == .inTandoor && a.erledigt, "Alles in Tandoor")
+}
+
+// Originale aufheben
+do {
+    let ordner = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: ordner) }
+    try FileManager.default.createDirectory(at: ordner, withIntermediateDirectories: true)
+    let kopie = ordner.appendingPathComponent("1.pdf"), archiv = Archiv(wurzel: ordner.appendingPathComponent("archiv"))
+    try Data(count: 50_000).write(to: kopie)
+    let tandoor = URL(string: "http://192.168.1.5:8080")!
+    var auftrag = Auftrag(dateien: [URL(fileURLWithPath: "/tmp/Omas Buch.pdf")], kopien: [kopie], seiten: "3")
+    _ = auftrag.gelesen([rezept("Suppe"), rezept("Eis"), rezept("Brot"), rezept("Offen")], .fertig)
+    auftrag.ergebnisse[0].versand = Versand(id: 12, name: "Suppe", neu: true)
+    auftrag.ergebnisse[1].versand = Versand(id: 13, name: "Eis", neu: true)
+    auftrag.ergebnisse[2].versand = Versand(id: 14, name: "Brot", neu: false)
+    pruefe(archiv.groesse == 0, "Leeres Archiv")
+    archiv.aufheben(auftrag, tandoor: tandoor)
+    try FileManager.default.removeItem(at: kopie)
+    let suppe = archiv.finden(12, tandoor: tandoor)
+    pruefe(suppe?.beschreibung.titel == "Omas Buch.pdf (Seiten 3)" && suppe?.beschreibung.name == "Suppe", "Beschreibung")
+    pruefe(suppe.flatMap { try? Data(contentsOf: $0.originale[0]) }?.count == 50_000, "Datei bleibt, auch wenn der Auftrag weg ist")
+    pruefe(archiv.finden(14, tandoor: tandoor) == nil, "Übersprungenes nicht")
+    pruefe(archiv.finden(12, tandoor: URL(string: "http://anderes")!) == nil, "Je Tandoor getrennt")
+    pruefe((50_000..<60_000).contains(archiv.groesse), "Geteilte Datei zählt einmal: \(archiv.groesse)")
+    var video = Auftrag(dateien: [], kopien: [], link: URL(string: "https://youtu.be/abc")!)
+    _ = video.gelesen([rezept("Video")], .fertig)
+    video.ergebnisse[0].versand = Versand(id: 20, name: "Video", neu: true)
+    archiv.aufheben(video, nur: [UUID()], tandoor: tandoor)
+    pruefe(archiv.finden(20, tandoor: tandoor) == nil, "Nur Genanntes")
+    archiv.aufheben(video, nur: [video.ergebnisse[0].id], tandoor: tandoor)
+    pruefe(archiv.finden(20, tandoor: tandoor)?.originale == [video.link!], "Link aufgehoben")
+    try archiv.leeren()
+    pruefe(archiv.groesse == 0 && archiv.finden(12, tandoor: tandoor) == nil, "Geleert")
+}
+
+// Prozesse und Protokoll
+do {
+    let ordner = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: ordner) }
+    let protokoll = Protokoll(ordner.appendingPathComponent("engine.log"), hoechstens: 2000)
+    func schale(_ befehl: String, _ umgebung: [String: String] = [:]) -> Process {
+        Werkzeug.prozess(URL(fileURLWithPath: "/bin/sh"), ["-c", befehl], umgebung: umgebung, protokoll: protokoll)
+    }
+    let laut = schale("echo Hallo >&2; echo \"Abruf mit $TANDOOR_TOKEN\" >&2; echo 'Authorization: Bearer abc123' >&2; exit 3", ["TANDOOR_TOKEN": "tda_geheim"])
+    try laut.run()
+    pruefe(await Werkzeug.ende(laut) == 3, "Endstand")
+    try await Task.sleep(for: .milliseconds(300))
+    let inhalt = (try? String(contentsOf: protokoll.datei, encoding: .utf8)) ?? ""
+    pruefe(inhalt.contains("Hallo") && !inhalt.contains("tda_geheim") && !inhalt.contains("abc123"), "Protokoll ohne Zugangsdaten: \(inhalt)")
+    for n in 0..<200 { protokoll.schreiben("Zeile \(n) mit etwas Text\n") }
+    let lang = try String(contentsOf: protokoll.datei, encoding: .utf8)
+    pruefe(lang.utf8.count <= 2000 && lang.hasPrefix("Zeile") && lang.hasSuffix("Zeile 199 mit etwas Text\n"), "Protokoll bleibt klein: \(lang.utf8.count)")
+
+    for (befehl, frist) in [("exec sleep 30", 1.0), ("trap '' TERM; while true; do sleep 0.1; done", 5.0)] {
+        let p = schale(befehl)
+        // Anders als der Hauptthread der App sperren die Threads der Tasks Signale, und ein neuer Prozess erbt das
+        var keine = sigset_t()
+        sigemptyset(&keine)
+        pthread_sigmask(SIG_SETMASK, &keine, nil)
+        try p.run()
+        try await Task.sleep(for: .milliseconds(200))
+        let beginn = Date()
+        await Werkzeug.alleBeenden(frist: 1.5)
+        pruefe(!p.isRunning && Date().timeIntervalSince(beginn) < frist, "Beendet, notfalls hart: \(befehl)")
+    }
+
+    Werkzeug.sigpipeIgnorieren()
+    let kurz = schale("exit 0"), leitung = Pipe()
+    kurz.standardInput = leitung
+    try kurz.run()
+    _ = await Werkzeug.ende(kurz)
+    try? leitung.fileHandleForReading.close()
+    pruefe((try? leitung.fileHandleForWriting.write(contentsOf: Data(count: 200_000))) == nil, "Schreiben ins Leere ist ein Fehler, kein Absturz")
 }
 
 // Mehrere Links auf einmal
@@ -225,6 +514,36 @@ do {
     let text = "https://youtu.be/a https://youtu.be/b\n\nSchau mal: https://www.tiktok.com/@x/video/1 mehr auf https://werbung.example\nhttps://youtu.be/a"
     pruefe(Links.liste(in: text).map(\.absoluteString) == ["https://youtu.be/a", "https://youtu.be/b", "https://www.tiktok.com/@x/video/1"], "Liste mit Links")
     pruefe(Links.liste(in: "kein Link").isEmpty && Links.erster(in: "siehe youtu.be/abc")?.host() == "youtu.be", "Ohne Link und ohne https")
+    for (link, titel) in [("https://www.instagram.com/reel/DAbc123/?igsh=x", "Instagram · DAbc123"), ("https://www.youtube.com/watch?v=xyz&t=3", "YouTube · xyz"),
+                          ("https://youtube.com/shorts/abc", "YouTube · abc"), ("https://youtu.be/abc?si=1", "YouTube · abc"), ("https://www.tiktok.com/@koch/video/73", "TikTok · 73"),
+                          ("https://www.chefkoch.de/rezepte/123/K%C3%BCrbis-Suppe.html", "chefkoch.de · Kürbis-Suppe"), ("https://www.oma.de/", "oma.de"),
+                          ("https://notinstagram.com/a", "notinstagram.com · a")] {
+        pruefe(Links.titel(URL(string: link)!) == titel, "Titel zu \(link): \(Links.titel(URL(string: link)!))")
+    }
+}
+
+// Eingefügtes: Link, Rezepttext oder zu wenig
+do {
+    let text = "Omas Pfannkuchen\n\n250 g Mehl\n500 ml Milch\n3 Eier\n\nAlles verrühren, 30 Minuten quellen lassen und in Butter ausbacken."
+    pruefe(Eingabe.deuten(" https://youtu.be/a ") == .links([URL(string: "https://youtu.be/a")!]), "Nur ein Link")
+    pruefe(Eingabe.deuten("Schau dir das Video von Koch an! https://youtu.be/a") == .links([URL(string: "https://youtu.be/a")!]), "Geteilt mit Satz davor")
+    let liste = (1...5).map { "Schau dir dieses tolle Video von Koch Nummer \($0) auf der Plattform an https://youtu.be/\($0)" }.joined(separator: "\n")
+    pruefe(Eingabe.deuten(liste) == .links((1...5).map { URL(string: "https://youtu.be/\($0)")! }), "Liste geteilter Links mit Text")
+    pruefe(Eingabe.deuten(text) == .rezept(text) && Eingabe.deuten("\(text)\nQuelle: https://oma.de/p") == .rezept("\(text)\nQuelle: https://oma.de/p"), "Rezept, auch mit Link darin")
+    pruefe(Eingabe.deuten("Mehl und Milch") == .zuKurz && Eingabe.deuten("") == .zuKurz, "Zu kurz")
+    pruefe(Eingabe.titel("\n  \(text)") == "Omas Pfannkuchen" && Eingabe.titel(String(repeating: "a", count: 90)).count == 60, "Titel aus der ersten Zeile")
+    pruefe(Eingabe.lesen(Data("Käse".utf8)) == "Käse" && Eingabe.lesen("Käse".data(using: .windowsCP1252)!) == "Käse" && Eingabe.lesen("Käse".data(using: .utf16)!) == "Käse", "Textdateien in alter Kodierung")
+    for (bytes, endung) in [([0x89, 0x50, 0x4E, 0x47, 0x0D], "png"), ([0xFF, 0xD8, 0xFF, 0xE0], "jpg"), (Array("%PDF-1.7".utf8), "pdf"),
+                            ([0, 0, 0, 24] + Array("ftypheic".utf8), "heic"), ([0, 0, 0, 24] + Array("ftypmp42".utf8), nil), ([], nil)] as [([UInt8], String?)] {
+        pruefe(Eingabe.endung(Data(bytes)) == endung, "Art der Daten: \(endung ?? "unbekannt")")
+    }
+    var auftrag = Auftrag(dateien: [], kopien: [], bezeichnung: "Omas Pfannkuchen")
+    auftrag.stand = .angehalten
+    let ordner = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: ordner) }
+    try ListenSpeicher(ordner).sichern([auftrag])
+    let wieder = ListenSpeicher(ordner).laden()
+    pruefe(wieder.first?.titel == "Omas Pfannkuchen" && wieder.first?.stand == .angehalten, "Titel und Angehaltenes überstehen den Neustart")
 }
 
 // Nährwerte: Nur Ausgewähltes und Gewogenes wird eingetragen
@@ -246,6 +565,16 @@ pruefe(!text.contains("versand"), "Kein versand im JSON für die Engine")
 mitVersand.recipe.source_url = "https://youtu.be/abc"
 let zurueck = try JSONDecoder().decode(Ergebnis.self, from: JSONEncoder().encode(mitVersand))
 pruefe(zurueck.recipe.source_url == "https://youtu.be/abc", "Die Quelle geht mit an Tandoor")
+
+// Neue Felder der Engine: bleiben in der Liste, gehen aber nicht mit ins ZIP
+do {
+    var e = rezept("A")
+    (e.berichtigt, e.stellen, e.abgehakt) = (["Tippfehler"], [Stelle(hinweis: "H", alt: "1", neu: "7", zeile: "1 Ei")], ["H"])
+    let kopie = try JSONDecoder().decode(Ergebnis.self, from: JSONEncoder().encode(e))
+    pruefe(kopie.berichtigt == e.berichtigt && kopie.stellen == e.stellen && kopie.abgehakt == ["H"], "Neue Felder werden gespeichert")
+    let export = String(decoding: try JSONEncoder().encode(e.bereinigt), as: UTF8.self)
+    pruefe(!export.contains("stellen") && !export.contains("berichtigt") && !export.contains("abgehakt"), "Nicht im Export")
+}
 
 // 9. Seitenauswahl
 for (eingabe, soll) in [("3", "3"), ("12-15, 20", "12-15,20"), ("1 – 4", "1-4"), ("", nil), ("0", nil), ("5-3", nil), ("99", nil),
