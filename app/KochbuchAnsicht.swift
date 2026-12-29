@@ -7,14 +7,14 @@ struct KochbuchKnopf: View {
     var body: some View {
         Button { ablage.kochbuchOffen = true } label: {
             HStack {
-                Image(systemName: ablage.kochbuch == nil ? "book.closed" : "book.closed.fill")
+                Image(systemName: ablage.kochbuch == nil ? "book.closed" : "book.closed.fill").accessibilityHidden(true)
                     .foregroundStyle(ablage.kochbuch == nil ? Color.secondary : Color.accentColor)
                 VStack(alignment: .leading) {
                     Text("Neue Rezepte kommen in").font(.caption).foregroundStyle(.secondary)
                     Text(ablage.kochbuch?.name ?? "Kein Kochbuch").fontWeight(.semibold).lineLimit(2)
                 }
                 Spacer()
-                Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.secondary)
+                Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
             }
             .padding(8)
             .background(ablage.kochbuch == nil ? Color.secondary.opacity(0.1) : Color.accentColor.opacity(0.15),
@@ -24,6 +24,7 @@ struct KochbuchKnopf: View {
         .buttonStyle(.plain)
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
+        .background(.bar)       // sonst scheint die Liste beim Blättern durch
         .disabled(ablage.sendet)
         .help("Kochbuch wählen, in das neue Rezepte beim Senden kommen")
     }
@@ -70,7 +71,7 @@ struct KochbuchAnsicht: View {
                 }
             }
             .frame(height: 200)
-            .overlay { if laedt { ProgressView() } }
+            .overlay { if laedt { ProgressView().accessibilityLabel("Die Kochbücher werden geladen") } }
             if !verbunden {
                 HStack {
                     Text("Die Kochbücher aus Tandoor erscheinen hier, sobald die App verbunden ist.").foregroundStyle(.secondary)
@@ -79,8 +80,7 @@ struct KochbuchAnsicht: View {
                 }.font(.callout)
             }
             if let fehler {
-                Label("Die Kochbücher lassen sich gerade nicht laden. \(fehler)", systemImage: "exclamationmark.triangle.fill")
-                    .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                HinweisText("Die Kochbücher lassen sich gerade nicht laden. \(fehler)").font(.callout)
             }
             VStack(alignment: .leading, spacing: 4) {
                 TextField("Neues Kochbuch", text: $neu, prompt: Text("Oder neues Kochbuch: Name eingeben")).labelsHidden()

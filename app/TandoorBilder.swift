@@ -25,7 +25,7 @@ extension Tandoor {
             weiter = seite.next != nil
             nummer += 1
         }
-        return ohne
+        return ohne.entdoppelt()
     }
 
     /// Setzt ein Bild, aber nur, wenn das Rezept noch keines hat. Gibt false zurück, wenn es inzwischen eines gibt.
