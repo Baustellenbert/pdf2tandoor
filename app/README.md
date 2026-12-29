@@ -185,7 +185,7 @@ Token und Passwörter ersetzt die App darin durch „…“. Sieh die Datei trot
 - Lesen mit LM Studio und Gemma 4 12B: ein eingefügter Rezepttext, ein unscharfes und schiefes Foto, ein YouTube Short und ein TikTok samt Download der Spracherkennung. Mit Version 1.5 auch eine Rezeptseite und ein Instagram-Reel ohne Rezept, Short, TikTok und Rezeptseite dazu mit Qwen 3.5 4B.
 - Das Ersetzen von Version 1.5 in „Programme“. Die App startet von dort und läuft.
 
-Zwei Fehler, die beim Rezepttext auffielen (eine Zutat im falschen Schritt, eine fehlende Backzeit), sind danach behoben. Das ist mit Gemmas echten Antworten getestet, die App selbst ist damit noch nicht neu gebaut.
+Zwei Fehler, die beim Rezepttext auffielen (eine Zutat im falschen Schritt, eine fehlende Backzeit), sind behoben. Mit der neu gebauten App liest Gemma denselben Text richtig.
 
 **Nicht geprüft:**
 
