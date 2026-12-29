@@ -20,8 +20,10 @@ import traceback
 from pathlib import Path
 
 import ausgabe
+import auswertung
 import bilder
 import links
+import mehrzahl
 import modell
 import naehrwerte
 import ordnung
@@ -160,12 +162,30 @@ def one_recipe(tandoor, data, args, report):
 
 
 def add_nutrition(tandoor, data, args, report):
-    values, hints = naehrwerte.setzen(tandoor, data["id"], data["zutaten"], data["gewichte"], report)
+    values, hints = naehrwerte.setzen(tandoor, data["id"], data["zutaten"], data["gewichte"], data.get("umrechnungen", ()), report)
     return {"werte": values, "hinweise": hints}
 
 
+def set_plural(tandoor, data, args, report):
+    mehrzahl.mehrzahl_setzen(tandoor, data["art"], data["id"], data["name"], data["plural"])
+    return {"ok": True}
+
+
+def merge(tandoor, data, args, report):
+    return {"ok": True, "name": mehrzahl.zusammenfuehren(tandoor, data["art"], data["ziel"], data["weg"], data["ziel_name"], data["weg_name"], data["plural"])}
+
+
+def match_names(tandoor, data, args, report):
+    """Vor dem Senden: Rezepte, in denen Zutaten so heißen, wie Tandoor sie schon kennt."""
+    known = mehrzahl.vorhandene(tandoor)
+    for recipe in data["rezepte"]:
+        mehrzahl.angleichen(recipe, known)
+    return {"rezepte": data["rezepte"]}
+
+
 # Was die Mac-App über Rezepte erfragen kann, die schon in Tandoor sind
-TANDOOR = {"vorhandene": existing, "rezept": one_recipe, "setzen": add_nutrition,
+TANDOOR = {"vorhandene": existing, "rezept": one_recipe, "setzen": add_nutrition, "mehrzahl_setzen": set_plural, "zusammenfuehren": merge, "angleichen": match_names,
+           "namen": lambda tandoor, data, args, report: mehrzahl.namen(tandoor, auswertung.asker(args), report),
            "pruefung": lambda tandoor, data, args, report: ordnung.alle_pruefen(tandoor, report),
            "vorschlag": lambda tandoor, data, args, report: naehrwerte.vorschlagen(tandoor, data["id"], args, report)}
 

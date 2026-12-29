@@ -95,6 +95,8 @@ function frage(titel, felder, ja) {
   });
 }
 
+const hinweisListe = (texte) => h("ul", {}, texte.map((t) => h("li", {}, t)));
+
 /** Wartet auf eine Aufgabe, die auf dem Server im Hintergrund läuft, und zeigt so lange in feld, wie weit sie ist. */
 async function abwarten({ aufgabe }, feld) {
   for (;;) {
@@ -260,6 +262,7 @@ async function rezeptAnsicht(auftrag, kennung) {
   const r = stand.recipe;
   kopfzeile("Rezept", true);
   const anzeige = h("span", { className: "leise", role: "status" });
+  const erledigt = [];
   let uhr, offen = false;
 
   speichern = async () => {
@@ -267,7 +270,7 @@ async function rezeptAnsicht(auftrag, kennung) {
     if (!offen) return;
     offen = false;
     try {
-      const antwort = await api(pfad, "PUT", { recipe: r, kochbuch: stand.kochbuch });
+      const antwort = await api(pfad, "PUT", { recipe: r, kochbuch: stand.kochbuch, erledigt });
       if (r.name !== verglichen) vorhandeneZeigen();
       anzeige.textContent = antwort.gesendet ? "Gesichert, in Tandoor ändert sich nichts mehr" : "Gesichert";
     } catch (e) {
@@ -328,6 +331,28 @@ async function rezeptAnsicht(auftrag, kennung) {
       stand.bild > 0 && knopf("Bild entfernen", async () => { await api(pfad + "/bild", "DELETE"); stand.bild = 0; bildZeigen(); })));
   bildZeigen();
 
+  // Hinweise, unsichere Zahlen mit dem Ausschnitt aus der Vorlage
+  const hinweise = h("div", {});
+  function hinweiseZeigen() {
+    const stellen = stand.stellen ?? [], einfache = stand.hints.filter((t) => !stellen.some((s) => s.hinweis === t));
+    const antworten = (stelle, zahl) => knopf(zahl, () => {
+      if (zahl !== stelle.alt && !zahlErsetzen(r, stelle)) throw new Fehler(`Wo „${stelle.alt}“ hingehört, ist nicht eindeutig. Bitte ändere es unten von Hand.`);
+      stellen.splice(stellen.indexOf(stelle), 1);
+      if (!stellen.some((s) => s.hinweis === stelle.hinweis)) {
+        stand.hints = stand.hints.filter((t) => t !== stelle.hinweis);
+        erledigt.push(stelle.hinweis);
+      }
+      hinweiseZeigen();
+      neuZeichnen();
+    });
+    hinweise.replaceChildren(...[
+      stand.hints.length > 0 && h("details", { className: "karte hinweise", open: true }, h("summary", {}, stand.hints.length === 1 ? "1 Hinweis" : `${stand.hints.length} Hinweise`),
+        einfache.length > 0 && hinweisListe(einfache),
+        stellen.map((s) => h("div", { className: "stelle" }, h("p", {}, s.hinweis), s.bild && h("img", { src: `data:image/jpeg;base64,${s.bild}`, alt: `Ausschnitt der Vorlage: ${s.zeile}` }),
+          h("div", { className: "reihe" }, h("span", {}, "Richtig ist"), antworten(s, s.alt), antworten(s, s.neu))))),
+      stand.berichtigt?.length > 0 && h("details", { className: "karte" }, h("summary", {}, `Automatisch berichtigt (${stand.berichtigt.length})`), hinweisListe(stand.berichtigt))].filter(Boolean));
+  }
+
   // Schritte mit ihren Zutaten
   const schritte = h("div", {});
   const schrittName = (i) => `Schritt ${i + 1}${r.steps[i].name ? ": " + r.steps[i].name : ""}`;
@@ -344,18 +369,30 @@ async function rezeptAnsicht(auftrag, kennung) {
     } }, h("option", { value: "" }, "…"), i > 0 && h("option", { value: "hoch" }, "Nach oben"),
       i < schritt.ingredients.length - 1 && h("option", { value: "runter" }, "Nach unten"),
       r.steps.map((_, k) => k !== s && h("option", { value: "s" + k }, `In ${schrittName(k)}`)), h("option", { value: "weg" }, "Entfernen"));
+    /** Zeigt je nach Menge Einzahl oder Mehrzahl. Erst wer den Text ändert, ändert den Namen, dann ist die Mehrzahl nicht mehr bekannt. */
+    const namensfeld = (teil, name, leer) => {
+      const bekannt = z[teil];
+      const feld = h("input", { "aria-label": name, placeholder: name, oninput: () => {
+        const text = feld.value.trim();
+        z[teil] = bekannt && [bekannt.name, bekannt.plural_name].includes(text) ? bekannt : text || !leer ? { name: feld.value } : null;
+        geaendert();
+      } });
+      const zeigen = () => (feld.value = nameText(z, teil));
+      zeigen();
+      return [feld, zeigen];
+    };
     if (z.is_header) return h("div", { className: "zutat gruppe" }, textfeld(z, "note", "Zwischenüberschrift"), menue);
     const menge = h("input", { value: mengeText(z), "aria-label": "Menge", placeholder: "Menge", inputMode: "text", oninput: () => {
       const zahl = mengeLesen(menge.value);
       menge.classList.toggle("falsch", zahl === undefined);
       if (zahl === undefined) return;
       Object.assign(z, { amount: zahl ?? 0, no_amount: zahl === null });
+      einheitZeigen();
+      zutatZeigen();
       geaendert();
     } });
-    return h("div", { className: "zutat" }, menge,
-      h("input", { value: z.unit?.name ?? "", "aria-label": "Einheit", placeholder: "Einheit", oninput: (e) => { z.unit = e.target.value.trim() ? { name: e.target.value } : null; geaendert(); } }),
-      h("input", { value: z.food?.name ?? "", "aria-label": "Zutat", placeholder: "Zutat", oninput: (e) => { z.food = { name: e.target.value }; geaendert(); } }),
-      menue, textfeld(z, "note", "Notiz", { placeholder: "Notiz", className: "notiz" }));
+    const [einheit, einheitZeigen] = namensfeld("unit", "Einheit", true), [zutat, zutatZeigen] = namensfeld("food", "Zutat", false);
+    return h("div", { className: "zutat" }, menge, einheit, zutat, menue, textfeld(z, "note", "Notiz", { placeholder: "Notiz", className: "notiz" }));
   }
 
   function schritteZeigen() {
@@ -405,9 +442,8 @@ async function rezeptAnsicht(auftrag, kennung) {
   tagsZeigen();
 
   const beschreibung = h("textarea", { value: r.description, oninput: () => { r.description = beschreibung.value; geaendert(); wachsen(beschreibung); } });
-  inhalt.replaceChildren(vorhandene,
-    stand.hints.length > 0 && h("details", { className: "karte hinweise", open: true }, h("summary", {}, stand.hints.length === 1 ? "1 Hinweis" : `${stand.hints.length} Hinweise`),
-      h("ul", {}, stand.hints.map((t) => h("li", {}, t)))) || "",
+  hinweiseZeigen();
+  inhalt.replaceChildren(vorhandene, hinweise,
     h("section", { className: "karte" }, bildfeld,
       h("label", {}, "Name", textfeld(r, "name", "Name", { className: "titel" })),
       h("label", {}, "Beschreibung", beschreibung),
@@ -453,6 +489,27 @@ function mengeLesen(text) {
   return m ? (m[1] ? +m[1] : +(m[2] ?? 0) + m[3] / m[4]) : undefined;
 }
 
+const nameText = (z, teil) => (!z.no_amount && z.amount !== 1 && z[teil]?.plural_name) || (z[teil]?.name ?? "");
+
+/** Ersetzt eine unsichere Zahl dort, wo sie nach der Zeile der Vorlage hingehört: bei der Zutat oder in der Anleitung. Falsch, wenn das nicht eindeutig ist. */
+function zahlErsetzen(r, { alt, neu, zeile }) {
+  const frei = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const ganz = (text) => new RegExp(`(?<![\\p{L}\\d]|\\d[.,/])${frei(text)}(?![\\p{L}\\d]|[.,/]\\d)`, "giu");
+  const vorher = mengeLesen(alt), nachher = mengeLesen(neu);
+  const zutaten = r.steps.flatMap((s) => s.ingredients).filter((z) => !z.is_header && !z.no_amount && z.amount === vorher);
+  const genannt = zutaten.filter((z) => [z.food?.name, z.food?.plural_name].some((name) => name?.trim() && ganz(name.trim()).test(zeile)));
+  const schritte = r.steps.filter((s) => (s.instruction.match(ganz(alt)) ?? []).length === 1);
+  const mitZeile = schritte.filter((s) => s.instruction.includes(zeile));
+  if (genannt.length === 1 && nachher > 0) genannt[0].amount = nachher;
+  else if (genannt.length) return false;
+  else if (mitZeile.length === 1 || (schritte.length === 1 && !zutaten.length)) {
+    const [schritt] = mitZeile.length ? mitZeile : schritte;
+    schritt.instruction = schritt.instruction.replace(ganz(alt), () => neu);
+  } else if (zutaten.length === 1 && !schritte.length && nachher > 0) zutaten[0].amount = nachher;
+  else return false;
+  return true;
+}
+
 // --- Rezepte in Tandoor ---
 
 async function sammlung() {
@@ -473,15 +530,51 @@ async function sammlung() {
       h("a", { href: `#/tandoor/${r.id}`, className: "zeile" }, h("span", { className: "breit" }, h("strong", {}, r.name), h("small", {}, r.funde.filter((f) => !art || f.art === art).map((f) => f.text).join(" · "))))));
     filtern("");
     const gruppen = (titel, liste) => liste.length > 0 && h("details", { className: "karte" }, h("summary", {}, `${titel} (${liste.length})`), h("ul", {}, liste.map((g) => h("li", {}, g.join(" / ")))),
-      h("p", { className: "leise" }, "Zusammenführen geht in Tandoor, dort bei der Zutat oder Einheit im Menü."));
+      h("p", { className: "leise" }, "Zusammenführen geht oben unter „Zutaten und Einheiten aufräumen“."));
     ergebnis.replaceChildren(...[
       stand.rezepte.length ? h("label", { className: "karte" }, "Zeige", h("select", { onchange: (e) => filtern(e.target.value) },
         h("option", { value: "" }, `Alles (${stand.rezepte.length} Rezepte)`), [...arten].map(([art, n]) => h("option", { value: art }, `${FUNDE[art] ?? art} (${n})`)))) : h("p", { className: "leer" }, "Alles ordentlich."),
       stand.rezepte.length > 0 && liste, gruppen("Zutaten mit mehreren Schreibweisen", stand.zutaten), gruppen("Einheiten mit mehreren Schreibweisen", stand.einheiten)].filter(Boolean));
   };
   inhalt.replaceChildren(h("section", { className: "karte" }, h("p", {}, "Geht alle Rezepte in deinem Tandoor durch und zeigt, wo etwas fehlt oder unordentlich ist. Dabei wird nichts geändert."),
-    h("div", { className: "reihe" }, knopf("Jetzt prüfen", starten, "haupt")), fortschritt), ergebnis);
+    h("div", { className: "reihe" }, knopf("Jetzt prüfen", starten, "haupt")), fortschritt), namenKarte(), ergebnis);
   zeigen(await api("/tandoor/pruefung"));
+}
+
+/** Mehrzahlen nachtragen und doppelte Zutaten und Einheiten zusammenführen. */
+function namenKarte() {
+  const feld = h("div", { role: "status" });
+  const ART = { zutat: "Zutat", einheit: "Einheit" };
+  const suchen = async () => zeigen(await abwarten(await api("/tandoor/namen", "POST"), feld));
+  function zeigen(e) {
+    const mehrzahlen = e.mehrzahl.map((m) => {
+      const eingabe = h("input", { value: m.plural, maxLength: 128, "aria-label": `Mehrzahl von ${m.name}` });
+      const eintragen = async () => { await api("/tandoor/namen/mehrzahl", "POST", { ...m, plural: eingabe.value }); zeile.remove(); };
+      const zeile = h("div", { className: "reihe" }, h("span", { className: "breit" }, m.name), eingabe, knopf("Eintragen", eintragen));
+      return { zeile, eintragen };
+    });
+    const paare = h("div", {});
+    const paareZeigen = () => paare.replaceChildren(...e.zusammen.map((p) => h("div", { className: "reihe" },
+      h("span", { className: "breit" }, `„${p.weg.name}“ und „${p.ziel.name}“`, h("small", {}, ` ${ART[p.art]}`)), knopf("Zusammenführen", () => zusammen(p)))));
+    async function zusammen(p) {
+      if (!await frage(`„${p.weg.name}“ und „${p.ziel.name}“ zusammenführen?`, [
+        h("p", {}, `Danach gibt es nur noch „${p.name}“${p.plural === p.name ? "" : `, Mehrzahl „${p.plural}“`}. Das gilt für alle Rezepte in deinem Tandoor.`),
+        p.hinweis && h("p", {}, p.hinweis), h("p", {}, h("strong", {}, "Das lässt sich nicht rückgängig machen."))], "Zusammenführen")) return;
+      const { name } = await api("/tandoor/namen/zusammen", "POST", { art: p.art, ziel: p.ziel.id, weg: p.weg.id, ziel_name: p.ziel.name, weg_name: p.weg.name, plural: p.plural });
+      e.zusammen = e.zusammen.filter((x) => x !== p);
+      for (const x of e.zusammen) if (x.art === p.art && x.ziel.id === p.ziel.id) x.ziel.name = x.name = name;
+      paareZeigen();
+    }
+    paareZeigen();
+    feld.replaceChildren(...[
+      mehrzahlen.length > 0 && [h("h3", {}, "Mehrzahl fehlt"), h("p", { className: "leise" }, "Tandoor zeigt sie bei Mengen wie „2 Zwiebeln“ und erkennt beim Senden beide Formen."), mehrzahlen.map((m) => m.zeile),
+        mehrzahlen.length > 1 && knopf("Alle eintragen", async () => { for (const m of mehrzahlen) if (m.zeile.isConnected) await m.eintragen(); }, "haupt")],
+      e.zusammen.length > 0 && [h("h3", {}, "Doppelt angelegt"), paare],
+      e.hinweise.length > 0 && hinweisListe(e.hinweise),
+      !mehrzahlen.length && !e.zusammen.length && h("p", {}, "Nichts zu tun.")].flat(2).filter(Boolean));
+  }
+  return h("section", { className: "karte" }, h("h2", {}, "Zutaten und Einheiten aufräumen"),
+    h("p", {}, "Sucht fehlende Mehrzahlen und Zutaten, die es doppelt gibt, etwa „Zwiebel“ und „Zwiebeln“. Geändert wird nur, was du bestätigst."), h("div", { className: "reihe" }, knopf("Namen prüfen", suchen)), feld);
 }
 
 const FUNDE = { doppelt: "Vielleicht doppelt", bild: "Kein Bild", tags: "Keine Schlagwörter", zeit: "Keine Zeitangabe", zutaten: "Zutaten fehlen", anleitung: "Keine Zubereitung",
@@ -503,9 +596,13 @@ async function sammlungsRezept(nummer) {
     const zutaten = v.zutaten.map((z) => ({ food: z.food, feld: h("select", { "aria-label": `Eintrag für ${z.name}` }, h("option", { value: "" }, "Nicht eintragen"),
       z.auswahl.map((a) => h("option", { value: a.fdc_id, selected: a.fdc_id === z.fdc_id }, a.text))), name: z.name, auswahl: z.auswahl }));
     const gewichte = v.gewichte.map((g) => ({ ...g, feld: h("input", { value: g.gramm == null ? "" : String(g.gramm).replace(".", ","), inputMode: "decimal", placeholder: "?", "aria-label": `Gramm für 1 ${g.einheit ?? "Stück"} ${g.name}` }) }));
-    if (!zutaten.length && !gewichte.length) return h("p", {}, v.teilweise.length ? `Nur zum Teil eingetragen und deshalb unberührt: ${v.teilweise.join(", ")}.` : "Es fehlt nichts.");
-    return h("div", {},
+    const umrechnungen = v.umrechnungen.map(umrechnungsFeld);
+    const grenze = v.grenze && h("p", { className: "fehlertext" }, v.grenze);
+    if (!zutaten.length && !gewichte.length && !umrechnungen.length) return h("div", {}, grenze || h("p", {}, v.teilweise.length ? `Nur zum Teil eingetragen und deshalb unberührt: ${v.teilweise.join(", ")}.` : "Es fehlt nichts."));
+    return h("div", {}, grenze,
       v.neue_arten.length > 0 && h("p", {}, `Legt in Tandoor diese Nährwertarten an oder verknüpft sie: ${v.neue_arten.join(", ")}.`),
+      umrechnungen.length > 0 && [h("h3", {}, "Angaben auf 100 g umrechnen"),
+        h("p", { className: "leise" }, "Nährwerte gibt es nur je 100 g, deshalb müssen auch diese Angaben dafür gelten. Ohne Häkchen bleibt die Zutat, wie sie ist, dann auch ohne neue Nährwerte."), umrechnungen.map((u) => u.feld)],
       zutaten.length > 0 && [h("h3", {}, "Eintrag in der US-Datenbank"), zutaten.map((z) => h("label", {}, z.name, z.auswahl.length ? z.feld : h("span", { className: "leise" }, "nichts gefunden")))],
       gewichte.length > 0 && [h("h3", {}, "Geschätzte Gewichte, bitte prüfen"), gewichte.map((g) => h("label", { className: "gewicht" }, h("span", { className: "breit" }, `1 ${g.einheit ?? "Stück"} ${g.name} in Gramm`), g.feld)),
         gewichte.some((g) => !g.einheit) && h("p", { className: "leise" }, "Wo keine Einheit steht, trägt die App „Stück“ ein, sonst kann Tandoor nicht rechnen.")],
@@ -513,11 +610,33 @@ async function sammlungsRezept(nummer) {
       h("p", { className: "leise" }, "Die Angaben gelten in Tandoor für alle Rezepte mit diesen Zutaten."),
       h("div", { className: "reihe" }, knopf("In Tandoor eintragen", async () => {
         const wahl = { zutaten: zutaten.filter((z) => z.feld.value).map((z) => ({ food: z.food, fdc_id: +z.feld.value })),
-          gewichte: gewichte.map((g) => ({ food: g.food, zutaten: g.zutaten, gramm: mengeLesen(g.feld.value) })).filter((g) => g.gramm > 0) };
+          gewichte: gewichte.map((g) => ({ food: g.food, zutaten: g.zutaten, gramm: mengeLesen(g.feld.value) })).filter((g) => g.gramm > 0),
+          umrechnungen: umrechnungen.map((u) => u.wahl()).filter(Boolean) };
         const e = await abwarten(await api(`/tandoor/rezepte/${nummer}/naehrwerte`, "POST", wahl), bereich);
         werte.replaceChildren(tabelle(e.werte));
-        bereich.replaceChildren(e.hinweise.length ? h("ul", {}, e.hinweise.map((t) => h("li", {}, t))) : h("p", {}, "Eingetragen."));
+        bereich.replaceChildren(e.hinweise.length ? hinweisListe(e.hinweise) : h("p", {}, "Eingetragen."));
       }, "haupt")));
+  }
+
+  /** Eine Zutat mit Angaben je Stück oder Packung. Was je 100 g daraus wird, ändert sich mit dem Gewicht. */
+  function umrechnungsFeld(u) {
+    const zahl = (w) => w.toLocaleString("de-DE", { maximumFractionDigits: 3 });
+    const gewicht = h("input", { value: u.gramm == null ? "" : String(u.gramm).replace(".", ","), inputMode: "decimal", placeholder: "?", readOnly: !u.geschaetzt, oninput: () => zeigen() });
+    const haken = h("input", { type: "checkbox" });
+    const nachher = u.werte.map(() => h("td", {}));
+    const zeigen = () => {
+      const gramm = mengeLesen(gewicht.value);
+      haken.disabled = !(gramm > 0);
+      if (haken.disabled) haken.checked = false;
+      u.werte.forEach((w, i) => (nachher[i].textContent = gramm > 0 ? `${zahl(w.vorher * 100 / (u.menge * gramm))} ${w.einheit}` : "?"));
+    };
+    zeigen();
+    return { wahl: () => haken.checked && { food: u.food, gramm: mengeLesen(gewicht.value), einheit: u.einheit },
+      feld: h("div", { className: "umrechnung" }, h("strong", {}, u.name),
+        h("label", { className: "gewicht" }, h("span", { className: "breit" }, `1 ${u.einheit} in Gramm${u.geschaetzt ? ", geschätzt" : ""}`), gewicht),
+        h("table", {}, h("tr", {}, h("th", {}), h("td", {}, `bisher je ${zahl(u.menge)} ${u.einheit}`), h("td", {}, "neu je 100 g")),
+          u.werte.map((w, i) => h("tr", {}, h("th", { scope: "row" }, w.name), h("td", {}, `${zahl(w.vorher)} ${w.einheit}`), nachher[i]))),
+        h("label", { className: "schalter" }, haken, `${u.name} umrechnen`)) };
   }
 
   inhalt.replaceChildren(
@@ -525,7 +644,7 @@ async function sammlungsRezept(nummer) {
       h("a", { href: r.adresse, target: "_blank", rel: "noreferrer", className: "knopf" }, "In Tandoor öffnen")),
     r.funde.length ? h("section", { className: "karte hinweise" }, h("h2", {}, "Das fällt auf"), h("ul", {}, r.funde.map((f) => h("li", {}, f.text)))) : h("section", { className: "karte" }, "Alles ordentlich."),
     h("section", { className: "karte" }, h("h2", {}, "Nährwerte je Portion"), werte, knopf("Fehlendes ergänzen", vorschlagen),
-      h("p", { className: "leise" }, "Die Werte kommen aus der Datenbank des US-Landwirtschaftsministeriums. Dorthin gehen nur die Namen der Zutaten auf Englisch. Vorhandene Werte ändert die App nicht."), bereich));
+      h("p", { className: "leise" }, "Die Werte kommen aus der Datenbank des US-Landwirtschaftsministeriums. Dorthin gehen nur die Namen der Zutaten auf Englisch. Vorhandene Werte bleiben. Nur wenn sie nicht je 100 g gelten, rechnet die App sie um, und das erst nach deiner Bestätigung."), bereich));
 }
 
 // --- Einstellungen ---

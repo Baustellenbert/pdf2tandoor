@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 import ausgabe
 import bilder
 import links
+import mehrzahl
 import modell
 import tags
 import videos
@@ -60,6 +61,7 @@ class Konfig:
 # --- Was die App schickt -----------------------------------------------------
 
 Minuten = Annotated[int, Field(ge=0, le=100_000)]
+Mehrzahl = Annotated[str | None, Field(max_length=mehrzahl.LAENGE)]
 
 
 class Benannt(BaseModel):
@@ -69,14 +71,14 @@ class Benannt(BaseModel):
 
 class Lebensmittel(BaseModel):
     name: str = Field(max_length=500)
-    plural_name: None = None
+    plural_name: Mehrzahl = None
     ignore_shopping: bool = False
     supermarket_category: None = None
 
 
 class Einheit(BaseModel):
     name: str = Field(max_length=500)
-    plural_name: None = None
+    plural_name: Mehrzahl = None
     description: None = None
 
 
@@ -109,7 +111,9 @@ class Rezept(BaseModel):
 
 
 class RezeptAenderung(BaseModel):
+    """erledigt sind Hinweise auf unsichere Zahlen, die der Nutzer beantwortet hat."""
     recipe: Rezept
+    erledigt: list[Annotated[str, Field(max_length=2000)]] = Field([], max_length=200)
     kochbuch: str | None = Field(None, max_length=128)
 
 
@@ -373,7 +377,10 @@ def erstellen(konfig, arbeiten=True):
             for k, zutat in enumerate(schritt["ingredients"]):
                 zutat["order"] = k
         # Was die App nicht zeigt (Quelle, Nährwerte), bleibt, wie es ist
-        geaendert = speicher.rezept_aendern(auftrag, rezept, recipe={**eintrag["recipe"], **neu}, kochbuch=(aenderung.kochbuch or "").strip() or None)
+        geaendert = speicher.rezept_aendern(
+            auftrag, rezept, recipe={**eintrag["recipe"], **neu}, kochbuch=(aenderung.kochbuch or "").strip() or None,
+            hints=[t for t in eintrag["hints"] if t not in aenderung.erledigt],
+            stellen=[s for s in eintrag.get("stellen", []) if s["hinweis"] not in aenderung.erledigt])
         if not geaendert:
             raise HTTPException(404, "Das Rezept gibt es nicht mehr")
         return {"gesendet": in_tandoor(geaendert)}
@@ -411,17 +418,20 @@ def erstellen(konfig, arbeiten=True):
         alle = [(a["id"], e) for a in speicher.auftraege() for e in a["rezepte"]]
         return [(a, e) for a, e in alle if (not in_tandoor(e) if kennungen is None else e["id"] in kennungen)]
 
-    def packen(auswahl):
+    def packen(auswahl, bekannt=None):
+        """bekannt sind die Namen in Tandoor, mit denen die Zutaten übereinstimmen sollen."""
         ergebnisse = [{**copy.deepcopy(e), "photo": speicher.bild(a, e["id"]).read_bytes() if e["bild"] > 0 else None} for a, e in auswahl]
+        for ergebnis in ergebnisse if bekannt else ():
+            mehrzahl.angleichen(ergebnis["recipe"], bekannt)
         ausgabe.limit_edits(ergebnisse)
         with tempfile.TemporaryDirectory(dir=konfig.daten) as ordner:
             ausgabe.write_zip(ergebnisse, Path(ordner) / "rezepte.zip")
             return (Path(ordner) / "rezepte.zip").read_bytes(), [e["recipe"]["name"] for e in ergebnisse]
 
-    def paket_senden(tandoor, paket):
+    def paket_senden(tandoor, paket, bekannt):
         """Gibt [(Auftrag, Rezept, id, ob neu)] und Fehler zurück. Ist das Paket zu groß, geht es in Hälften."""
         try:
-            daten, namen = packen(paket)
+            daten, namen = packen(paket, bekannt)
             angekommen, fehler = tandoor.importieren(daten, namen)
         except TandoorFehler as e:
             if not e.zu_gross:
@@ -429,7 +439,7 @@ def erstellen(konfig, arbeiten=True):
             if len(paket) == 1:
                 return [], [f"„{tandoor_name(paket[0][1])}“ ist zu groß für den Webserver vor Tandoor. Ohne Bild klappt es vielleicht."]
             mitte = len(paket) // 2
-            vorn, hinten = paket_senden(tandoor, paket[:mitte]), paket_senden(tandoor, paket[mitte:])
+            vorn, hinten = paket_senden(tandoor, paket[:mitte], bekannt), paket_senden(tandoor, paket[mitte:], bekannt)
             return vorn[0] + hinten[0], vorn[1] + hinten[1]
         ergebnis = []
         for (auftrag, eintrag), name in zip(paket, namen):
@@ -455,8 +465,9 @@ def erstellen(konfig, arbeiten=True):
             angekommen, fehler = [], []
             groessen = [speicher.bild(a, e["id"]).stat().st_size if e["bild"] > 0 else 0 for a, e in rezepte]
             try:
+                bekannt = mehrzahl.vorhandene(tandoor)
                 for stellen in pakete(groessen):
-                    teil, probleme = paket_senden(tandoor, [rezepte[i] for i in stellen])
+                    teil, probleme = paket_senden(tandoor, [rezepte[i] for i in stellen], bekannt)
                     angekommen += teil
                     fehler += probleme
                 buecher = {}

@@ -2,6 +2,7 @@
 
 Das ZIP geht an denselben Import wie im Browser.
 """
+import collections
 import difflib
 import io
 import json
@@ -44,20 +45,35 @@ def protokoll_lesen(text, namen):
     Gibt ([(id, Name, ob neu)], Fehlertext) zurück."""
     zeilen = [z.strip() for z in text.splitlines() if z.strip()]
     zahl = re.search(r"\d+", zeilen[-1]) if zeilen else None
-    neu, vorhanden = int(zahl[0]) if zahl else 0, set()
+    neu, uebersprungen = int(zahl[0]) if zahl else 0, collections.Counter()
+    eintraege = [(int(m[1]), m[2]) for m in (re.fullmatch(r"(\d+) - (.+)", z) for z in zeilen) if m]
     vorletzte = zeilen[-2] if len(zeilen) > 1 else ""
     if neu < len(namen) and vorletzte and not vorletzte.startswith("---") and not re.match(r"\d+ - ", vorletzte):
-        # "…: Suppe, Rote Suppe". Nur ganze Namen zählen, sonst gälte "Suppe" wegen "Rote Suppe" als übersprungen
-        _, trenner, rest = vorletzte.partition(": ")
-        vorhanden = {n for n in namen if (f", {n}, " in f", {rest}, " if trenner else n in vorletzte)}
+        uebersprungen = uebersprungene(vorletzte, collections.Counter(n for _, n in eintraege))
     fehler = ""
     anfang = next((i for i, z in enumerate(zeilen) if z.startswith("ERROR")), None)
     if anfang is not None:
-        fehler = "\n".join([z for z in zeilen[anfang:len(zeilen) - (2 if vorhanden else 1)] if not z.startswith("---")][:4])
-    eintraege = [(int(m[1]), m[2]) for m in (re.fullmatch(r"(\d+) - (.+)", z) for z in zeilen) if m]
+        fehler = "\n".join([z for z in zeilen[anfang:len(zeilen) - (2 if uebersprungen else 1)] if not z.startswith("---")][:4])
     if not eintraege and not fehler and neu == len(namen):      # unbekannter Aufbau, aber alle sind neu angelegt
         eintraege = [(0, n) for n in namen]
-    return [(i, n, n not in vorhanden) for i, n in eintraege], fehler
+    ergebnis = []
+    for nummer, name in reversed(eintraege):        # Tandoor behält von gleichen Namen den ersten, übersprungen sind immer die letzten
+        ergebnis.insert(0, (nummer, name, not uebersprungen[name]))
+        uebersprungen[name] -= uebersprungen[name] > 0
+    return ergebnis, fehler
+
+
+def uebersprungene(zeile, anzahl):
+    """Zählt die Namen in "…: Suppe, Rote Suppe, Suppe", jeden höchstens so oft, wie er im Paket war. Nur ganze Namen zählen, sonst gälte
+    "Suppe" wegen "Rote Suppe" als übersprungen. Die längsten zuerst, weil ein Name auch Kommas enthalten kann."""
+    _, trenner, rest = zeile.partition(": ")
+    rest, gefunden = f", {rest}, " if trenner else zeile, collections.Counter()
+    for name in sorted(anzahl, key=len, reverse=True):
+        stelle = f", {name}, " if trenner else name
+        while gefunden[name] < anzahl[name] and stelle in rest:
+            rest = rest.replace(stelle, ", \0, " if trenner else "\0", 1)
+            gefunden[name] += 1
+    return +gefunden
 
 
 def aehnlichkeit(a, b):
@@ -65,11 +81,16 @@ def aehnlichkeit(a, b):
     return difflib.SequenceMatcher(None, normalize(a), normalize(b), autojunk=False).ratio()
 
 
+def zahl_text(zahl):
+    return f"{round(zahl, 2):g}".replace(".", ",")
+
+
 def zutat_text(zutat):
     if zutat["is_header"]:
         return zutat["note"] or ""
-    menge = "" if zutat["no_amount"] or not zutat["amount"] else f"{round(zutat['amount'], 2):g}".replace(".", ",")
-    teile = [menge, (zutat["unit"] or {}).get("name", ""), (zutat["food"] or {}).get("name", "")]
+    menge = "" if zutat["no_amount"] or not zutat["amount"] else zahl_text(zutat["amount"])
+    form = "plural_name" if menge and zutat["amount"] != 1 else "name"
+    teile = [menge, *(e.get(form) or e["name"] for e in (zutat["unit"], zutat["food"]) if e)]
     return " ".join(t for t in teile if t) + (f" ({zutat['note']})" if zutat["note"] else "")
 
 

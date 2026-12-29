@@ -3,6 +3,7 @@ import base64
 import string
 
 import bilder
+import mehrzahl
 import modell
 import pruefen
 import tags
@@ -238,7 +239,7 @@ def ingredient_list(items):
 
 
 def add_tags(recipe, raw, source, single, complete, args):
-    """Trägt die Schlagwörter ein. Gibt eine Erklärung zu fehlenden Ernährungs-Tags und Hinweise zurück."""
+    """Trägt die Schlagwörter und zum Schluss die Mehrzahlen ein. Gibt eine Erklärung zu fehlenden Ernährungs-Tags und Hinweise zurück."""
     instructions = "\n".join(step["anweisung"] for step in raw["schritte"])
     own_text = "\n".join([raw["name"], raw["beschreibung"], *(i["zeile"] for i in raw["zutaten"]), instructions])
     # Bei mehreren Rezepten im Dokument beschreibt der übrige Text auch die anderen
@@ -265,6 +266,7 @@ def add_tags(recipe, raw, source, single, complete, args):
                                 "ingredients": [], "time": 0, "order": len(recipe["steps"]), "show_as_header": True,
                                 "show_ingredients_table": False})
     recipe["keywords"] = [{"name": name, "description": ""} for name in names]
+    mehrzahl.eintragen(recipe, asker(args))     # als Letztes, die Prüfungen davor vergleichen mit den gedruckten Namen
     return tags.hinweis(facts), hints
 
 

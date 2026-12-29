@@ -3,6 +3,7 @@ import base64
 import http.server
 import json
 import os
+import random
 import subprocess
 import sys
 import threading
@@ -75,9 +76,123 @@ class Sammlung(WebGrundlage):
         self.assertEqual(self.netz.post("/api/tandoor/rezepte/1/naehrwerte", json={"zutaten": [], "gewichte": [{"food": 1, "zutaten": [1], "gramm": 0}]}).status_code, 422)
 
     def test_grenze_der_datenbank(self):
-        self.tandoor.fdc_grenze = True
-        self.tandoor.rezepte[1] = nachbau.tandoor_rezept(1, "Nudeln", [nachbau.zutat(1, 11, "Nudeln", 250.0, "g")])
-        self.assertIn("FDC_API_KEY", self.aufgabe("rezepte/1/naehrwerte/vorschlag")["fehler"])
+        """Was vor der Grenze gefunden wurde, bleibt. Was danach käme, steht nicht als „nichts gefunden“ da."""
+        self.tandoor.fdc_grenze = 1
+        self.tandoor.rezepte[1] = nachbau.tandoor_rezept(1, "Nudeln", [nachbau.zutat(1, 11, "Nudeln", 250.0, "g"), nachbau.zutat(2, 12, "Olivenöl", 3.0, "EL")])
+        with mock.patch.object(nachbau, "aus_schema", self.antwort):
+            stand = self.aufgabe("rezepte/1/naehrwerte/vorschlag")
+        self.assertEqual((stand["fehler"], [(z["name"], z["fdc_id"]) for z in stand["ergebnis"]["zutaten"]]), ("", [("Nudeln", 4)]))
+        self.assertIn("FDC_API_KEY", stand["ergebnis"]["grenze"])
+        self.assertEqual(len(stand["ergebnis"]["gewichte"]), 1)
+
+    def preis_je_stueck(self):
+        """Ein Rezept mit einer Zwiebel zu 0,30 € je Stück, Mehl zu 1,20 € je kg und Salz, dessen Preis schon je 100 g gilt."""
+        stueck, kilo = nachbau.tandoor_einheit("Stück"), nachbau.tandoor_einheit("kg")
+        self.tandoor.arten.extend([KALORIEN, nachbau.PREIS])
+        self.tandoor.einheiten.extend([stueck, kilo])
+        self.tandoor.rezepte[1] = nachbau.tandoor_rezept(1, "Suppe", [
+            nachbau.zutat(1, 11, "Zwiebel", 1.0, "Stück", preis=0.3, je=(1, stueck)), nachbau.zutat(2, 12, "Mehl", 500.0, "g", preis=1.2, je=(1, kilo)),
+            nachbau.zutat(3, 13, "Salz", 5.0, "g", preis=0.1)])
+
+    def test_angaben_je_stueck_werden_gezeigt(self):
+        self.preis_je_stueck()
+        with mock.patch.object(nachbau, "aus_schema", self.antwort):
+            vorschlag = self.aufgabe("rezepte/1/naehrwerte/vorschlag")["ergebnis"]
+        self.assertEqual(vorschlag["umrechnungen"], [
+            {"food": 11, "name": "Zwiebel", "menge": 1, "einheit": "Stück", "gramm": 10, "geschaetzt": True, "werte": [{"name": "Preis", "einheit": "€", "vorher": 0.3}]},
+            {"food": 12, "name": "Mehl", "menge": 1, "einheit": "kg", "gramm": 1000, "geschaetzt": False, "werte": [{"name": "Preis", "einheit": "€", "vorher": 1.2}]}])
+        self.assertEqual((vorschlag["gewichte"], [z["name"] for z in vorschlag["zutaten"]]), ([], ["Zwiebel", "Mehl", "Salz"]))
+        self.assertEqual(self.tandoor.geschrieben, [])
+
+    def test_umrechnen_nur_mit_bestaetigung(self):
+        self.preis_je_stueck()
+        stand = self.aufgabe("rezepte/1/naehrwerte", {"zutaten": [{"food": f, "fdc_id": 3} for f in (11, 12, 13)], "gewichte": [], "umrechnungen": [
+            {"food": 11, "gramm": 80, "einheit": "Stück"}]})
+        # Mehl ist nicht bestätigt und behält auch seinen Preis je kg
+        self.assertEqual([p for p, _ in self.tandoor.geschrieben], ["/api/unit-conversion/", "/api/food/11/", "/api/food/11/fdc/", "/api/food/13/fdc/"])
+        zwiebel = self.tandoor.geschrieben[1][1]
+        self.assertEqual((zwiebel["properties_food_amount"], zwiebel["properties_food_unit"]["name"], zwiebel["properties"][0]["property_amount"]), (100, "g", 0.375))
+        umrechnung = self.tandoor.geschrieben[0][1]
+        self.assertEqual((umrechnung["base_unit"]["name"], umrechnung["converted_amount"], umrechnung["food"]["id"]), ("Stück", 80, 11))
+        hinweis, = stand["ergebnis"]["hinweise"]
+        self.assertIn("Mehl: Die Angaben gelten je 1 kg.", hinweis)
+
+    def test_umrechnen_passt_zu_tandoor(self):
+        """Hat sich die Bezugsmenge geändert, rechnet Tandoor schon mit einem anderen Gewicht oder fehlt die Bezugsmenge, bleibt alles stehen."""
+        self.preis_je_stueck()
+        zwiebel = self.tandoor.rezepte[1]["steps"][0]["ingredients"][0]["food"]
+        wahl = {"zutaten": [{"food": 11, "fdc_id": 3}], "gewichte": [], "umrechnungen": [{"food": 11, "gramm": 80, "einheit": "Packung"}]}
+        self.assertIn("geändert", self.aufgabe("rezepte/1/naehrwerte", wahl)["ergebnis"]["hinweise"][0])
+        self.tandoor.umrechnungen.append({"id": 5, "base_amount": 2, "base_unit": nachbau.tandoor_einheit("Stück"), "converted_amount": 200, "converted_unit": nachbau.GRAMM, "food": None})
+        wahl["umrechnungen"][0]["einheit"] = "Stück"
+        self.assertIn("schon 100 g", self.aufgabe("rezepte/1/naehrwerte", wahl)["ergebnis"]["hinweise"][0])
+        zwiebel["properties_food_unit"] = None
+        self.assertIn("fehlt", self.aufgabe("rezepte/1/naehrwerte", wahl)["ergebnis"]["hinweise"][0])
+        self.assertEqual(self.tandoor.geschrieben, [])
+        for gramm in (0, -1, 1e9):
+            self.assertEqual(self.netz.post("/api/tandoor/rezepte/1/naehrwerte", json={**wahl, "umrechnungen": [{"food": 11, "gramm": gramm}]}).status_code, 422)
+
+    def bestand(self):
+        l, e = nachbau.lebensmittel, nachbau.tandoor_einheit
+        self.tandoor.foods.extend([l(1, "Zwiebeln", preis=0.4), l(2, "Zwiebel"), l(3, "rote Zwiebel"), l(4, "Ei", "Eier"), l(5, "Eier"), l(6, "Gurke"),
+                                   l(7, "Tomate", preis=1), l(8, "Tomaten", werte=[1]), l(9, "Mehl")])
+        self.tandoor.einheiten.extend([e("Dose"), e("Dosen"), e("EL")])
+        self.tandoor.umrechnungen.extend([
+            {"id": 1, "base_amount": 1, "base_unit": e("Dose"), "converted_amount": 80, "converted_unit": nachbau.GRAMM, "food": {"id": 2, "name": "Zwiebel"}},
+            {"id": 2, "base_amount": 1, "base_unit": e("EL"), "converted_amount": 9, "converted_unit": nachbau.GRAMM, "food": {"id": 2, "name": "Zwiebel"}},
+            {"id": 3, "base_amount": 1, "base_unit": e("EL"), "converted_amount": 12, "converted_unit": nachbau.GRAMM, "food": {"id": 1, "name": "Zwiebeln"}}])
+
+    def test_namen_vorschlagen(self):
+        self.bestand()
+        formen = {"Gurke": "Gurken", "rote Zwiebel": "rote Zwiebeln"}
+
+        def antwort(schema, prompt):
+            zeilen = [z.partition(". ") for z in prompt.splitlines() if z.partition(". ")[0].isdigit()]
+            return {"zeilen": [{"nummer": int(n), "einzahl": name, "mehrzahl": formen.get(name, "")} for n, _, name in zeilen]}
+
+        with mock.patch.object(nachbau, "aus_schema", antwort):
+            stand = self.aufgabe("namen")
+        self.assertEqual(stand["fehler"], "")
+        ergebnis = stand["ergebnis"]
+        self.assertEqual([(m["art"], m["id"], m["name"], m["plural"]) for m in ergebnis["mehrzahl"]],
+                         [("zutat", 3, "rote Zwiebel", "rote Zwiebeln"), ("zutat", 6, "Gurke", "Gurken")])
+        # Zwiebeln hat den Preis und bleibt deshalb. Tomate und Tomaten haben verschiedene Angaben, da ginge etwas verloren
+        self.assertEqual([(z["ziel"]["name"], z["weg"]["name"], z["plural"]) for z in ergebnis["zusammen"]],
+                         [("Zwiebeln", "Zwiebel", "Zwiebeln"), ("Ei", "Eier", "Eier"), ("Dose", "Dosen", "Dosen")])
+        self.assertEqual(len(ergebnis["hinweise"]), 1)
+        self.assertIn("Tomate", ergebnis["hinweise"][0])
+        self.assertEqual((len(self.lm.fragen), self.tandoor.geschrieben), (1, []))
+
+    def test_mehrzahl_setzen(self):
+        self.bestand()
+        wahl = {"art": "zutat", "id": 6, "name": "Gurke", "plural": "Gurken"}
+        self.assertEqual(self.netz.post("/api/tandoor/namen/mehrzahl", json=wahl).status_code, 200)
+        self.assertEqual(self.tandoor.geschrieben, [("/api/food/6/", {"name": "Gurke", "plural_name": "Gurken"})])
+        for falsch in ({"name": "Salatgurke"}, {"plural": "Gurkens"}, {"id": 77}):      # inzwischen geändert, schon eingetragen, gelöscht
+            self.assertEqual(self.netz.post("/api/tandoor/namen/mehrzahl", json={**wahl, **falsch}).status_code, 502)
+        self.assertEqual(self.netz.post("/api/tandoor/namen/mehrzahl", json={**wahl, "plural": "x" * 129}).status_code, 422)
+        self.assertEqual(len(self.tandoor.geschrieben), 1)
+
+    def test_zusammenfuehren(self):
+        """Die Zutat mit dem Preis bleibt, bekommt aber die Einzahl als Namen und die Umrechnung, die ihr fehlt."""
+        self.bestand()
+        wahl = {"art": "zutat", "ziel": 1, "weg": 2, "ziel_name": "Zwiebeln", "weg_name": "Zwiebel", "plural": "Zwiebeln"}
+        self.assertEqual(self.netz.post("/api/tandoor/namen/zusammen", json={**wahl, "weg_name": "Schalotte"}).status_code, 502)
+        self.assertEqual(self.netz.post("/api/tandoor/namen/zusammen", json={**wahl, "ziel": 2, "weg": 1, "ziel_name": "Zwiebel", "weg_name": "Zwiebeln"}).status_code, 502)
+        self.assertEqual(self.netz.post("/api/tandoor/namen/zusammen", json={**wahl, "weg": 1, "weg_name": "Zwiebeln"}).status_code, 502)
+        self.assertEqual(self.tandoor.geschrieben, [])
+        self.assertEqual(self.netz.post("/api/tandoor/namen/zusammen", json=wahl).json(), {"name": "Zwiebel"})
+        self.assertEqual(self.tandoor.geschrieben, [
+            ("/api/unit-conversion/1/", {"food": {"id": 1, "name": "Zwiebeln"}}), ("/api/food/2/merge/1/", None),
+            ("/api/food/1/", {"name": "Zwiebel", "plural_name": "Zwiebeln"})])
+        self.assertNotIn(2, [f["id"] for f in self.tandoor.foods])
+
+    def test_einheiten_zusammenfuehren(self):
+        self.bestand()
+        dose, dosen = (nachbau.tandoor_einheit(n)["id"] for n in ("Dose", "Dosen"))
+        wahl = {"art": "einheit", "ziel": dosen, "weg": dose, "ziel_name": "Dosen", "weg_name": "Dose", "plural": "Dosen"}
+        self.assertEqual(self.netz.post("/api/tandoor/namen/zusammen", json=wahl).json(), {"name": "Dose"})
+        self.assertEqual([p for p, _ in self.tandoor.geschrieben], ["/api/unit-conversion/1/", f"/api/unit/{dose}/merge/{dosen}/", f"/api/unit/{dosen}/"])
 
     def test_pruefung(self):
         self.tandoor.rezepte.update({
@@ -124,6 +239,19 @@ class Regeln(unittest.TestCase):
         self.assertEqual([a.get("id") for a in g.fehlend], [None, None, 2])
         self.assertEqual([a["id"] for a in g.arten], [2])
 
+    def test_doppelte_wie_der_genaue_vergleich(self):
+        zufall = random.Random(1)
+        rezepte = [{"id": i, "name": zufall.choice(["", "Omas ", "Feine "]) + zufall.choice(["Kartoffel", "Karotten", "Käse-", "Kürbis"]) + zufall.choice(["suppe", "Suppe", "kuchen"])
+                    + zufall.choice(["", " mit Speck", " mit Spinat"]), "source_url": zufall.choice([None, "", "a", "b"])} for i in range(80)]
+        erwartet, meldungen = {}, []
+        for i, a in enumerate(rezepte):
+            for b in rezepte[i + 1:]:
+                if a["source_url"] and a["source_url"] == b["source_url"] or aehnlichkeit(a["name"], b["name"]) >= ordnung.FAST_GLEICH:
+                    erwartet.setdefault(a["id"], []).append(b["name"])
+                    erwartet.setdefault(b["id"], []).append(a["name"])
+        self.assertEqual(ordnung.doppelte(rezepte, meldungen.append), erwartet)
+        self.assertEqual(meldungen, ["Namen werden verglichen (0 von 80)"])
+
     def test_einheiten(self):
         self.assertEqual(ordnung.einheit("Esslöffel"), ordnung.einheit("EL"))
         self.assertNotEqual(ordnung.einheit("TL"), ordnung.einheit("EL"))
@@ -142,6 +270,13 @@ class Regeln(unittest.TestCase):
         self.assertEqual([r["id"] for r in fragen("vorhandene", {"namen": ["Kartoffelsuppe"]})["ergebnis"]["Kartoffelsuppe"]], [7])
         self.assertEqual(fragen("pruefung", {})["ergebnis"]["anzahl"], 1)
         self.assertIn("Token", fragen("rezept", {"id": 7}, "falsch")["error"])
+        server.foods.extend([nachbau.lebensmittel(1, "Zwiebeln"), nachbau.lebensmittel(2, "Gurke"), nachbau.lebensmittel(3, "Gurken")])
+        rezept = nachbau.tandoor_rezept(1, "Salat", [nachbau.zutat(1, 1, "Zwiebel", 2.0)])
+        rezept["steps"][0]["ingredients"][0]["food"]["plural_name"] = "Zwiebeln"
+        self.assertEqual(fragen("angleichen", {"rezepte": [rezept]})["ergebnis"]["rezepte"][0]["steps"][0]["ingredients"][0]["food"]["name"], "Zwiebeln")
+        self.assertEqual(fragen("mehrzahl_setzen", {"art": "zutat", "id": 2, "name": "Gurke", "plural": "Gurken"})["ergebnis"], {"ok": True})
+        self.assertEqual(fragen("zusammenfuehren", {"art": "zutat", "ziel": 2, "weg": 3, "ziel_name": "Gurke", "weg_name": "Gurken", "plural": "Gurken"})["ergebnis"],
+                         {"ok": True, "name": "Gurke"})
 
 
 class Benachrichtigung(WebGrundlage):
