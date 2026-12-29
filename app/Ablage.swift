@@ -36,8 +36,11 @@ final class Ablage: ObservableObject {
     @Published var bilderFrage: [URL]?
     @Published var sendeStand: (fertig: Int, gesamt: Int)?
     @Published var seitenFragen: [SeitenFrage] = []
+    @Published var doppeltFrage: [String]?      // diese Rezepte gibt es in Tandoor wohl schon
+    @Published private var gefunden: [UUID: (name: String, rezepte: [VorhandenesRezept])] = [:]
     lazy var bilder = BildSucher(ablage: self)
     lazy var nachruesten = NachruestListe(sucher: bilder)
+    lazy var sammlung = Sammlung(ablage: self)
 
     private var prozess: Process?
     private var laufend: UUID?
@@ -106,25 +109,26 @@ final class Ablage: ObservableObject {
         }
     }
 
-    /// Der erste Link in einem Text, auch ohne „https://“ davor.
-    static func link(in text: String) -> URL? {
-        let sucher = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
-        return sucher?.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap(\.url).first { ["http", "https"].contains($0.scheme) }
-    }
-
+    /// Ein geteilter Text, in dem es um ein Rezept geht.
     func linkAnnehmen(_ text: String) {
-        guard let link = Self.link(in: text) else {
+        guard let link = Links.erster(in: text) else {
             meldung = "Darin steckt kein Link zu einem Video oder einer Rezeptseite."
             return
         }
-        if let vorhanden = auftraege.first(where: { $0.link == link }) {
-            auswahl = vorhanden.id
-            if case .fehler = vorhanden.stand { wiederholen(vorhanden.id) }
-            return
+        linksAnnehmen([link])
+    }
+
+    func linksAnnehmen(_ links: [URL]) {
+        for link in links {
+            if let vorhanden = auftraege.first(where: { $0.link == link }) {
+                auswahl = vorhanden.id
+                if case .fehler = vorhanden.stand { wiederholen(vorhanden.id) }
+            } else {
+                let auftrag = Auftrag(dateien: [], kopien: [], kochbuch: kochbuch, link: link)
+                auftraege.append(auftrag)
+                auswahl = auftrag.id
+            }
         }
-        let auftrag = Auftrag(dateien: [], kopien: [], kochbuch: kochbuch, link: link)
-        auftraege.append(auftrag)
-        auswahl = auftrag.id
         listeSichern()
         weiter()
     }
@@ -183,6 +187,13 @@ final class Ablage: ObservableObject {
         weiter()
     }
 
+    /// Liest noch einmal mit einem anderen Modell. Die bisherige Fassung bleibt aufgehoben.
+    func neuLesen(_ id: UUID, mit modell: String) {
+        guard let i = auftraege.firstIndex(where: { $0.id == id }) else { return }
+        auftraege[i].modell = modell
+        wiederholen(id)
+    }
+
     // MARK: Auswertung, immer ein Auftrag nach dem anderen
 
     private func weiter() {
@@ -197,9 +208,10 @@ final class Ablage: ObservableObject {
             await modellPruefen()
             let stand: Auftrag.Stand
             var ergebnisse: [Ergebnis] = []
+            if auftrag.modell != nil { modellFreigeben() }      // zwei Modelle zugleich brauchen zu viel Speicher
             do {
                 if let modellFehlt { throw WerkzeugFehler(errorDescription: modellFehlt) }
-                let daten = try await werkzeug(["--json", "--zusammen"] + modellArgumente + linkArgumente
+                let daten = try await werkzeug(["--json", "--zusammen"] + modellArgumente(auftrag.modell) + linkArgumente
                                                + (auftrag.seiten.map { ["--seiten", $0] } ?? []) + ["--"] + auftrag.quellen) { schritt in
                     if let j = self.auftraege.firstIndex(where: { $0.id == auftrag.id }) { self.auftraege[j].fortschritt = schritt }
                 }
@@ -214,12 +226,15 @@ final class Ablage: ObservableObject {
             } catch {
                 stand = .fehler(error.localizedDescription)
             }
+            if auftrag.modell != nil { modellFreigeben() }
             laufend = nil
             if let j = auftraege.firstIndex(where: { $0.id == auftrag.id }) {
-                auftraege[j].stand = stand
-                auftraege[j].fortschritt = nil
-                auftraege[j].ergebnisse = ergebnisse
-                bilder.neueRezepte(auftraege[j].ergebnisse)
+                if let grund = auftraege[j].gelesen(ergebnisse, stand) {
+                    meldung = "Neu lesen hat nicht geklappt, die bisherige Fassung bleibt. \(grund)"
+                } else {
+                    bilder.neueRezepte(ergebnisse)
+                    Task { await vorhandeneSuchen(ergebnisse) }
+                }
             }
             weiter()
         }
@@ -228,8 +243,8 @@ final class Ablage: ObservableObject {
     private struct Fortschritt: Decodable { var fortschritt: String }
 
     /// Ruft die Engine auf und gibt die letzte Zeile ihrer Ausgabe zurück. Die Zeilen davor sagen, was sie gerade tut.
-    private func werkzeug(_ argumente: [String], eingabe: Data? = nil, fortschritt: (String) -> Void = { _ in }) async throws -> Data {
-        let p = Werkzeug.prozess(argumente)
+    private func werkzeug(_ argumente: [String], eingabe: Data? = nil, umgebung: [String: String] = [:], fortschritt: (String) -> Void = { _ in }) async throws -> Data {
+        let p = Werkzeug.prozess(argumente, umgebung: umgebung)
         let ausgabe = Pipe(), hinein = Pipe()
         p.standardOutput = ausgabe
         p.standardInput = hinein
@@ -247,6 +262,42 @@ final class Ablage: ObservableObject {
         }
         p.waitUntilExit()
         return letzte
+    }
+
+    // MARK: Rezepte, die schon in Tandoor sind
+
+    private struct TandoorAntwort<Inhalt: Decodable>: Decodable {
+        var ergebnis: Inhalt?
+        var error: String?
+        var geladen: [String]?
+    }
+
+    /// Lässt die Engine etwas in Tandoor nachsehen oder eintragen. Den Token bekommt sie über die Umgebung, in den Argumenten wäre er für alle lesbar.
+    func tandoorFragen<Inhalt: Decodable>(_ aufgabe: String, _ angaben: some Encodable, fortschritt: (String) -> Void = { _ in }) async throws -> Inhalt {
+        guard let zugang = Zugang.laden() else { throw WerkzeugFehler(errorDescription: "Bitte erst Tandoor verbinden (Menü Rezept2Tandoor → „Tandoor verbinden …“).") }
+        let daten = try await werkzeug(["--tandoor", aufgabe] + modellArgumente(), eingabe: JSONEncoder().encode(angaben),
+                                       umgebung: ["TANDOOR_URL": zugang.adresse.absoluteString, "TANDOOR_TOKEN": zugang.token], fortschritt: fortschritt)
+        guard let antwort = try? JSONDecoder().decode(TandoorAntwort<Inhalt>.self, from: daten) else {
+            throw WerkzeugFehler(errorDescription: "Die Abfrage wurde unerwartet beendet.")
+        }
+        geladenMerken(antwort.geladen)
+        guard let ergebnis = antwort.ergebnis else { throw WerkzeugFehler(errorDescription: antwort.error ?? "Tandoor hat nicht geantwortet.") }
+        return ergebnis
+    }
+
+    /// Was es in Tandoor unter dem Namen eines Rezepts schon gibt.
+    func vorhandene(_ ergebnis: Ergebnis) -> [VorhandenesRezept] {
+        guard ergebnis.mussGesendetWerden, let stand = gefunden[ergebnis.id], stand.name == ergebnis.tandoorName else { return [] }
+        return stand.rezepte
+    }
+
+    /// Sieht nach, sobald ein Rezept gelesen oder umbenannt ist. Klappt es nicht, fehlt nur der Hinweis.
+    func vorhandeneSuchen(_ ergebnisse: [Ergebnis]) async {
+        struct Frage: Encodable { var namen: [String] }
+        let offen = ergebnisse.filter { $0.mussGesendetWerden && gefunden[$0.id]?.name != $0.tandoorName }
+        guard !offen.isEmpty, Zugang.gemerkteAdresse != nil,
+              let antwort: [String: [VorhandenesRezept]] = try? await tandoorFragen("vorhandene", Frage(namen: offen.map(\.tandoorName))) else { return }
+        for ergebnis in offen { gefunden[ergebnis.id] = (ergebnis.tandoorName, antwort[ergebnis.tandoorName] ?? []) }
     }
 
     /// Für Links: Der Mac darf sich Zeit nehmen, darum das große Whisper-Modell.
@@ -276,7 +327,7 @@ final class Ablage: ObservableObject {
         }
     }
     /// Was die Engine braucht, um dasselbe Modell zu fragen.
-    var modellArgumente: [String] { ["--modell", modell, "--lmstudio", lmStudioAdresse.absoluteString] }
+    func modellArgumente(_ anderes: String? = nil) -> [String] { ["--modell", anderes ?? modell, "--lmstudio", lmStudioAdresse.absoluteString] }
 
     func modellPruefen() async {
         let adresse = lmStudioAdresse
@@ -354,6 +405,7 @@ final class Ablage: ObservableObject {
     /// Ein anderes Tandoor vergibt andere ids, dort zählt nur noch der Name.
     func verbindungGeaendert() {
         kochbuch?.id = nil
+        gefunden = [:]
         for i in auftraege.indices { auftraege[i].kochbuch?.id = nil }
         guard let adresse = Zugang.gemerkteAdresse, adresse != letzteAdresse else { return }
         letzteAdresse = adresse
@@ -368,8 +420,13 @@ final class Ablage: ObservableObject {
     // MARK: Export
 
     /// Sendet, was noch nicht in Tandoor ist, je Kochbuch in kleinen Paketen, und legt es dort ins Kochbuch.
-    func senden() {
+    func senden(auchDoppelte: Bool = false) {
         guard !sendet else { return }
+        let doppelt = auftraege.flatMap(\.ergebnisse).filter { !vorhandene($0).isEmpty }.map(\.recipe.name)
+        guard auchDoppelte || doppelt.isEmpty else {
+            doppeltFrage = doppelt
+            return
+        }
         guard let zugang = Zugang.laden() else {
             zugangOffen = true
             return

@@ -1,13 +1,20 @@
 import SwiftUI
 
 struct RezeptFelder: View {
+    @EnvironmentObject var ablage: Ablage
     @Binding var ergebnis: Ergebnis
     let original: [URL]
     let entfernen: () -> Void
 
     var body: some View {
+        let vorhandene = ablage.vorhandene(ergebnis)
+        if !vorhandene.isEmpty { VorhandeneAbschnitt(rezepte: vorhandene) }
         Section {
             TextField("Name", text: $ergebnis.recipe.name)
+                .task(id: ergebnis.recipe.name) {
+                    try? await Task.sleep(for: .seconds(1))     // erst zu Ende tippen lassen
+                    if !Task.isCancelled { await ablage.vorhandeneSuchen([ergebnis]) }
+                }
             LabeledContent("Portionen") {
                 HStack {
                     TextField("Anzahl", value: $ergebnis.recipe.servings, format: .number).frame(width: 60)

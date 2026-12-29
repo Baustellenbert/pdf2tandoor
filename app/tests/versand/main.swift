@@ -1,6 +1,6 @@
 // Prüft das Senden in Paketen, das Importprotokoll, das Aufbewahren der Liste und die Seitenauswahl. Braucht kein Tandoor.
 // Ausführen (aus dem Ordner app):
-//   xcrun swiftc -swift-version 5 -o "$TMPDIR/versand-test" Modelle.swift Versand.swift Liste.swift LMStudio.swift tests/versand/main.swift
+//   xcrun swiftc -swift-version 5 -o "$TMPDIR/versand-test" Modelle.swift Versand.swift Liste.swift LMStudio.swift Links.swift TandoorDaten.swift tests/versand/main.swift
 //   "$TMPDIR/versand-test"
 import Foundation
 
@@ -199,6 +199,43 @@ do {
     alt["link"] = nil
     try JSONSerialization.data(withJSONObject: alt).write(to: datei)
     pruefe(ListenSpeicher(ordner).laden().contains { $0.id == video.id && $0.link == nil }, "Alte Liste bleibt lesbar")
+}
+
+// Neu lesen mit einem anderen Modell: Beide Fassungen bleiben, auch über einen Neustart, und ein Fehlschlag ändert nichts
+do {
+    let ordner = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: ordner) }
+    var alt = rezept("Alt")
+    alt.versand = Versand(id: 7, name: "Alt", neu: true)
+    var auftrag = Auftrag(dateien: [], kopien: [], link: URL(string: "https://youtu.be/abc")!)
+    pruefe(auftrag.gelesen([alt], .fertig) == nil && auftrag.vorher.isEmpty, "Beim ersten Lesen gibt es keine andere Fassung")
+    auftrag.modell = "klein"
+    pruefe(auftrag.gelesen([], .fehler("Kaputt")) == "Kaputt", "Der Grund wird gemeldet")
+    pruefe(auftrag.stand == .fertig && auftrag.ergebnisse.map(\.recipe.name) == ["Alt"] && auftrag.modell == nil, "Bisherige Fassung bleibt")
+    pruefe(auftrag.gelesen([rezept("Neu")], .fertig) == nil && auftrag.vorher.map(\.recipe.name) == ["Alt"], "Alte Fassung aufgehoben")
+    try ListenSpeicher(ordner).sichern([auftrag])
+    var wieder = ListenSpeicher(ordner).laden()[0]
+    wieder.tauschen()
+    pruefe(wieder.ergebnisse.map(\.recipe.name) == ["Alt"] && wieder.ergebnisse[0].versand?.id == 7 && wieder.vorher.map(\.recipe.name) == ["Neu"],
+           "Nach dem Neustart lässt sich zurücktauschen")
+}
+
+// Mehrere Links auf einmal
+do {
+    let text = "https://youtu.be/a https://youtu.be/b\n\nSchau mal: https://www.tiktok.com/@x/video/1 mehr auf https://werbung.example\nhttps://youtu.be/a"
+    pruefe(Links.liste(in: text).map(\.absoluteString) == ["https://youtu.be/a", "https://youtu.be/b", "https://www.tiktok.com/@x/video/1"], "Liste mit Links")
+    pruefe(Links.liste(in: "kein Link").isEmpty && Links.erster(in: "siehe youtu.be/abc")?.host() == "youtu.be", "Ohne Link und ohne https")
+}
+
+// Nährwerte: Nur Ausgewähltes und Gewogenes wird eingetragen
+do {
+    let daten = Data("""
+    {"rezept": {"id": 1, "name": "x"}, "neue_arten": [], "teilweise": [], "werte": [],
+     "zutaten": [{"food": 1, "name": "Mehl", "fdc_id": 5, "auswahl": [{"fdc_id": 5, "text": "Flour"}]}, {"food": 2, "name": "X", "fdc_id": null, "auswahl": []}],
+     "gewichte": [{"food": 1, "name": "Mehl", "einheit": "EL", "zutaten": [3], "gramm": 10}, {"food": 2, "name": "X", "einheit": null, "zutaten": [4], "gramm": null}]}
+    """.utf8)
+    let auftrag = try JSONDecoder().decode(NaehrwertVorschlag.self, from: daten).auftrag(rezept: 1)
+    pruefe(auftrag == NaehrwertAuftrag(id: 1, zutaten: [.init(food: 1, fdc_id: 5)], gewichte: [.init(food: 1, zutaten: [3], gramm: 10)]), "Auftrag für Nährwerte")
 }
 
 // 8. Die Engine bekommt das Feld versand nicht zu sehen

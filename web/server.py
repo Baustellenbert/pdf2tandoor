@@ -28,9 +28,12 @@ import modell
 import tags
 import videos
 from vorlagen import IMAGE_TYPES
+from tandoor import Tandoor, TandoorFehler, pakete
+from web import sammlung
 from web.arbeiter import Arbeiter
+from web.aufgaben import Aufgaben
+from web.push import Push
 from web.speicher import Speicher
-from web.tandoor import Tandoor, TandoorFehler, pakete
 from zutaten import clip
 
 STATISCH = Path(__file__).parent / "static"
@@ -38,6 +41,7 @@ KEKS = "rezept2tandoor"
 ANGEMELDET_BLEIBEN = 180 * 24 * 3600
 MAX_DATEI = 60_000_000
 MAX_DATEIEN = 30
+MAX_LINKS = 50
 MAX_FEHLVERSUCHE, SPERRZEIT = 10, 300      # falsche Passwörter, dann so viele Sekunden Pause für alle
 
 
@@ -114,7 +118,23 @@ class Anmeldung(BaseModel):
 
 
 class GeteilterText(BaseModel):
+    """liste heißt: Der Text ist eine eingefügte Liste, jeder Link darin zählt. Beim Teilen steht oft Werbung mit im Text."""
     text: str = Field(max_length=20_000)
+    liste: bool = False
+
+
+class PushSchluessel(BaseModel):
+    p256dh: str = Field(max_length=200)
+    auth: str = Field(max_length=100)
+
+
+class PushAbo(BaseModel):
+    endpoint: str = Field(max_length=2000, pattern="^https://")
+    keys: PushSchluessel
+
+
+class ModellWahl(BaseModel):
+    modell: str = Field(min_length=1, max_length=500)
 
 
 class Einstellungen(BaseModel):
@@ -142,13 +162,15 @@ def aus_umgebung():
 
 def erstellen(konfig, arbeiten=True):
     speicher = Speicher(konfig.daten)
-    arbeiter = Arbeiter(speicher, konfig)
+    push, aufgaben = Push(speicher), Aufgaben()
+    arbeiter = Arbeiter(speicher, konfig, push)
 
     @asynccontextmanager
     async def leben(_):
         if arbeiten:
             arbeiter.start()
         yield
+        aufgaben.beenden()
         arbeiter.beenden()
         if arbeiten:
             arbeiter.join(5)        # liest er noch, kommt der Auftrag nach dem Start noch einmal dran
@@ -207,18 +229,27 @@ def erstellen(konfig, arbeiten=True):
 
     @teilen.post("/links")
     def link_annehmen(eingabe: GeteilterText):
-        link = links.finden(eingabe.text)
-        if not link:
+        gefunden = links.liste(eingabe.text) if eingabe.liste else [links.finden(eingabe.text)]
+        if not any(gefunden):
             raise HTTPException(422, "Darin steckt kein Link zu einem Video oder einer Rezeptseite")
+        if len(gefunden) > MAX_LINKS:
+            raise HTTPException(422, f"Höchstens {MAX_LINKS} Links auf einmal")
+        antworten = [link_anlegen(link) for link in gefunden]
+        if len(antworten) == 1:
+            return antworten[0]
+        neu = sum(a["neu"] for a in antworten)
+        return {"id": antworten[0]["id"], "meldung": f"{neu} Links werden gelesen" + (f", {len(antworten) - neu} standen schon in der Liste" if neu < len(antworten) else "")}
+
+    def link_anlegen(link):
         vorhanden = speicher.mit_link(link)
         if vorhanden:
             if vorhanden["stand"] == "fehler":
                 nochmal(vorhanden["id"])
-                return {"id": vorhanden["id"], "meldung": "Der Link wird noch einmal gelesen"}
-            return {"id": vorhanden["id"], "meldung": "Das Rezept ist schon in der Liste"}
+                return {"id": vorhanden["id"], "neu": True, "meldung": "Der Link wird noch einmal gelesen"}
+            return {"id": vorhanden["id"], "neu": False, "meldung": "Das Rezept ist schon in der Liste"}
         kennung = speicher.anlegen(links.quelle(link), link=link, optionen=optionen())
         arbeiter.wecken()
-        return {"id": kennung, "meldung": "Das Rezept wird gelesen"}
+        return {"id": kennung, "neu": True, "meldung": "Das Rezept wird gelesen"}
 
     @teilen.post("/dateien")
     def dateien_annehmen(dateien: Annotated[list[UploadFile], File()], zusammen: Annotated[bool, Form()] = True,
@@ -265,7 +296,7 @@ def erstellen(konfig, arbeiten=True):
 
     def kurz(auftrag):
         return {k: auftrag[k] for k in ("id", "erstellt", "titel", "link", "stand", "meldung")} | {"rezepte": [
-            {"id": e["id"], "name": e["recipe"]["name"], "bild": e["bild"], "hinweise": len(e["hints"]), "gesendet": in_tandoor(e)}
+            {"id": e["id"], "name": e["recipe"]["name"], "bild": e["bild"], "hinweise": len(e["hints"]), "gesendet": in_tandoor(e), "schon_da": e.get("schon_da", False)}
             for e in auftrag["rezepte"]]}
 
     @api.get("/auftraege")
@@ -287,6 +318,26 @@ def erstellen(konfig, arbeiten=True):
         arbeiter.wecken()
         return {}
 
+    @api.post("/auftraege/{auftrag}/neu-lesen")
+    def neu_lesen(auftrag: str, wahl: ModellWahl):
+        """Liest noch einmal mit einem anderen Modell. Die bisherige Fassung bleibt und lässt sich zurückholen."""
+        stand = speicher.auftrag(auftrag)
+        if not stand or stand["stand"] != "fertig":
+            raise HTTPException(409, "Der Eintrag wird gerade gelesen")
+        speicher.setzen(auftrag, stand="wartet", meldung="", optionen={**stand["optionen"], "modell": wahl.modell, "vorher": stand["rezepte"]})
+        arbeiter.wecken()
+        return {}
+
+    @api.post("/auftraege/{auftrag}/tauschen")
+    def tauschen(auftrag: str):
+        """Wechselt zwischen den Fassungen der beiden Modelle."""
+        stand = speicher.auftrag(auftrag)
+        vorher = stand and stand["optionen"].get("vorher")
+        if not vorher or stand["stand"] != "fertig":
+            raise HTTPException(409, "Es gibt keine andere Fassung")
+        speicher.setzen(auftrag, rezepte=vorher, optionen={**stand["optionen"], "vorher": stand["rezepte"]})
+        return {"rezept": vorher[0]["id"]}
+
     def finden(auftrag, rezept):
         stand = speicher.auftrag(auftrag)
         eintrag = next((e for e in stand["rezepte"] if e["id"] == rezept), None) if stand else None
@@ -298,7 +349,20 @@ def erstellen(konfig, arbeiten=True):
     def rezept_lesen(auftrag: str, rezept: str):
         stand, eintrag = finden(auftrag, rezept)
         nachweis = bilder.credit_text(eintrag["photo_source"]) if eintrag["photo_source"] else ""
-        return {**eintrag, "link": stand["link"], "titel": stand["titel"], "gesendet": in_tandoor(eintrag), "nachweis": nachweis, "tags": tags.VOKABULAR}
+        andere = (stand["optionen"].get("vorher") or [{}])[0].get("modell")
+        return {**eintrag, "andere_fassung": andere, "link": stand["link"], "titel": stand["titel"], "gesendet": in_tandoor(eintrag), "nachweis": nachweis, "tags": tags.VOKABULAR}
+
+    @api.get("/rezepte/{auftrag}/{rezept}/vorhandene")
+    def vorhandene(auftrag: str, rezept: str):
+        """Rezepte in Tandoor, die genauso oder fast genauso heißen."""
+        _, eintrag = finden(auftrag, rezept)
+        if in_tandoor(eintrag) or not (konfig.tandoor_url and konfig.tandoor_token):
+            return []
+        with zugang() as tandoor:
+            gefunden = tandoor.vorhandene(tandoor_name(eintrag))
+        if bool(gefunden) != eintrag.get("schon_da"):
+            speicher.rezept_aendern(auftrag, rezept, schon_da=bool(gefunden))
+        return gefunden
 
     @api.put("/rezepte/{auftrag}/{rezept}")
     def rezept_aendern(auftrag: str, rezept: str, aenderung: RezeptAenderung):
@@ -417,16 +481,42 @@ def erstellen(konfig, arbeiten=True):
 
     # --- Einstellungen ---
 
+    @api.get("/modelle")
+    def modelle():
+        try:
+            return [{"name": m["key"], "geladen": bool(m.get("loaded_instances")), "sieht": modell.kann_sehen(m), "geeignet": modell.geeignet(m)}
+                    for m in modell.modelle(konfig.lmstudio)]
+        except modell.ModellFehler as e:
+            raise HTTPException(502, str(e))
+
+    @api.get("/push")
+    def push_schluessel():
+        return {"schluessel": push.oeffentlicher_schluessel()}
+
+    @api.put("/push")
+    def push_anmelden(abo: PushAbo):
+        push.anmelden(abo.model_dump())
+        return {}
+
+    @api.post("/push/probe")
+    def push_probe():
+        push.senden("Benachrichtigungen sind an", "So meldet sich die App, wenn ein Rezept fertig ist.")
+        return {}
+
+    @api.post("/push/abmelden")
+    def push_abmelden(abo: PushAbo):
+        push.abmelden(abo.endpoint)
+        return {}
+
     @api.get("/einstellungen")
     def einstellungen():
         stand = {"modelle": [], "modellfehler": "", "modell": speicher.einstellung("modell"), "bildersuche": speicher.einstellung("bildersuche", False),
                  "kochbuch": speicher.einstellung("kochbuch"), "kochbuecher": [], "tandoorfehler": "", "tandoor": konfig.tandoor_url,
                  "cookies": (konfig.daten / "cookies.txt").exists(), "teilen_schluessel": speicher.geheimnis("teilen_schluessel")}
         try:
-            stand["modelle"] = [{"name": m["key"], "geladen": bool(m.get("loaded_instances")), "sieht": modell.kann_sehen(m), "geeignet": modell.geeignet(m)}
-                                for m in modell.modelle(konfig.lmstudio)]
-        except modell.ModellFehler as e:
-            stand["modellfehler"] = str(e)
+            stand["modelle"] = modelle()
+        except HTTPException as e:
+            stand["modellfehler"] = e.detail
         if konfig.tandoor_url and konfig.tandoor_token:
             try:
                 with zugang() as tandoor:
@@ -462,6 +552,7 @@ def erstellen(konfig, arbeiten=True):
         (konfig.daten / "cookies.txt").unlink(missing_ok=True)
         return {}
 
+    api.include_router(sammlung.routen(speicher, arbeiter, aufgaben, zugang))
     for router in (offen, teilen, api):
         app.include_router(router)
 

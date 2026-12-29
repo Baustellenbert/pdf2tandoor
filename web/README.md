@@ -6,7 +6,13 @@ Läuft als Docker-Container auf dem eigenen Server, wird im Browser bedient und 
 - **Rezeptseiten** im Netz, ebenfalls per Link
 - **Fotos und PDFs**, auch direkt mit der Handykamera
 
-Die gelesenen Rezepte kann man durchsehen, ändern und an Tandoor senden.
+Die gelesenen Rezepte kann man durchsehen, ändern und an Tandoor senden. Dazu kommt:
+
+- **Mehrere Links auf einmal:** in das Feld einfügen, am besten je Zeile einen.
+- **Benachrichtigung aufs Handy**, wenn ein Rezept fertig ist oder nicht gelesen werden konnte (siehe [unten](#benachrichtigungen))
+- **[Gibt es das Rezept schon?](../README.md#gibt-es-das-rezept-schon)** Dann zeigt die App das vorhandene aus Tandoor.
+- **[Mit einem anderen Modell noch einmal lesen](../README.md#mit-einem-anderen-modell-noch-einmal-lesen)**
+- **[Vorhandene Rezepte prüfen und Nährwerte ergänzen](../README.md#vorhandene-rezepte-prüfen)**
 
 ## So liest sie Videos
 
@@ -17,7 +23,7 @@ Die gelesenen Rezepte kann man durchsehen, ändern und an Tandoor senden.
 5. Sie vergleicht Zutaten und Mengen mit dem Text und nennt, was darin nicht vorkommt.
 6. Versteht das Modell Bilder, sucht es im Video ein Foto des fertigen Gerichts. Danach wird das Video gelöscht.
 
-Nach außen geht nur der Abruf des Videos bei der Plattform und gegebenenfalls der verlinkten Rezeptseite. Der Link steht später in Tandoor als Quelle.
+Nach außen geht dabei nur der Abruf des Videos bei der Plattform und gegebenenfalls der verlinkten Rezeptseite. Der Link steht später in Tandoor als Quelle.
 
 ## Installation mit Portainer
 
@@ -50,6 +56,14 @@ Ohne Portainer: `APP_PASSWORT=… docker compose up -d --build`.
 **Android:** Adresse in Chrome öffnen, anmelden, „Installieren“ antippen. Danach steht „Rezepte“ beim Teilen aus Instagram, YouTube, TikTok und der Galerie zur Wahl.
 
 **iPhone:** Adresse in Safari öffnen, Teilen → „Zum Home-Bildschirm“. Apple lässt Web-Apps nicht ins Teilen-Menü, deshalb übernimmt das ein Kurzbefehl. Die Schritte mit fertiger Adresse und Schlüssel stehen in der App unter Einstellungen → „Teilen vom Handy“. Der Schlüssel darf nur Rezepte hinzufügen, nichts lesen oder ändern.
+
+## Benachrichtigungen
+
+In den Einstellungen unter „Benachrichtigungen“ einschalten, auf jedem Gerät einzeln. Die App schickt gleich eine Probe.
+
+- Nötig ist `https://`. Auf dem iPhone muss die App außerdem auf dem Home-Bildschirm liegen und von dort geöffnet sein.
+- Zugestellt werden sie über den Dienst des Browsers, also Google, Apple oder Mozilla. Der Inhalt ist bis zum Gerät verschlüsselt. Der Server braucht dafür Zugang zum Internet.
+- Der Schlüssel dafür entsteht von selbst und liegt im Volume `daten`. Geht es verloren, schaltet man die Benachrichtigungen neu ein.
 
 ## Gut zu wissen
 

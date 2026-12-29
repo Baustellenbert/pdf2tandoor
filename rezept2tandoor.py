@@ -13,6 +13,7 @@ Diese Datei ist der Eingang für das Terminal und die Mac-App. Gelesen wird in q
 import argparse
 import base64
 import json
+import os
 import signal
 import sys
 import traceback
@@ -22,9 +23,12 @@ import ausgabe
 import bilder
 import links
 import modell
+import naehrwerte
+import ordnung
 import quellen
 import tags
 from modell import RezeptFehler
+from tandoor import Tandoor
 from vorlagen import IMAGE_TYPES
 
 
@@ -46,6 +50,7 @@ def main():
                         help="keine Bilder im Netz suchen (sonst geht der Name des Gerichts an Wikimedia Commons und Openverse)")
     parser.add_argument("--ablage", type=Path, default=quellen.Optionen.ablage, help=argparse.SUPPRESS)
     parser.add_argument("--json", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--tandoor", choices=sorted(TANDOOR), help=argparse.SUPPRESS)
     parser.add_argument("--bildsuche", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--openverse-pruefen", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--ausfuehrlich", action="store_true", help=argparse.SUPPRESS)
@@ -61,6 +66,8 @@ def main():
     if args.bildsuche:
         bilder.run_batch(args.modell, args.lmstudio, True, sys.stdin, sys.stdout, args.ausfuehrlich)
         return 0
+    if args.tandoor:
+        return ask_tandoor(args)
     if not args.quellen:
         parser.error("Bitte mindestens eine Datei oder einen Link angeben")
 
@@ -102,12 +109,21 @@ def read(job, args, report=lambda text: None):
 
 
 def run_for_app(jobs, args):
-    """Schnittstelle für die Mac-App: je Schritt eine JSON-Zeile {"fortschritt": …}, zuletzt eine mit allen Rezepten oder einem Fehler."""
+    def work(report):
+        results = [result for job in jobs for result in read(job, args, report)]
+        return {"results": [{**r, "photo": base64_text(r["photo"])} for r in results], "vocabulary": tags.VOKABULAR}
+    return answer_app(work)
+
+
+def base64_text(data):
+    return base64.b64encode(data).decode() if data else None
+
+
+def answer_app(work):
+    """Schnittstelle für die Mac-App: je Schritt eine JSON-Zeile {"fortschritt": …}, zuletzt eine mit dem Ergebnis oder einem Fehler."""
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))       # beim Abbrechen in der App noch aufräumen
     try:
-        results = [result for job in jobs for result in read(job, args, lambda text: print(json.dumps({"fortschritt": text}), flush=True))]
-        answer = {"results": [{**r, "photo": r["photo"] and base64.b64encode(r["photo"]).decode()} for r in results],
-                  "vocabulary": tags.VOKABULAR}
+        answer = work(lambda text: print(json.dumps({"fortschritt": text}), flush=True))
     except RezeptFehler as e:
         answer = {"error": str(e)}
     except Exception as e:      # die App soll auch unerwartete Fehler anzeigen
@@ -115,6 +131,36 @@ def run_for_app(jobs, args):
         answer = {"error": f"Unerwarteter Fehler: {type(e).__name__}: {e}"}
     print(json.dumps({**answer, "geladen": modell.GELADEN}), flush=True)
     return 1 if "error" in answer else 0
+
+
+def existing(tandoor, data, args, report):
+    """Zu jedem Namen die Rezepte in Tandoor, die so oder so ähnlich heißen."""
+    return {name: [{**r, "bild_daten": base64_text(tandoor.vorschaubild(r["id"]))} for r in tandoor.vorhandene(name)] for name in data["namen"]}
+
+
+def one_recipe(tandoor, data, args, report):
+    recipe = tandoor.rezept(data["id"])
+    return {**tandoor.uebersicht(recipe), "bild_daten": base64_text(tandoor.vorschaubild(data["id"])), "werte": naehrwerte.werte(recipe),
+            "funde": ordnung.pruefen(recipe, naehrwerte.Grundlage(tandoor))}
+
+
+def add_nutrition(tandoor, data, args, report):
+    values, hints = naehrwerte.setzen(tandoor, data["id"], data["zutaten"], data["gewichte"], report)
+    return {"werte": values, "hinweise": hints}
+
+
+# Was die Mac-App über Rezepte erfragen kann, die schon in Tandoor sind
+TANDOOR = {"vorhandene": existing, "rezept": one_recipe, "setzen": add_nutrition,
+           "pruefung": lambda tandoor, data, args, report: ordnung.alle_pruefen(tandoor, report),
+           "vorschlag": lambda tandoor, data, args, report: naehrwerte.vorschlagen(tandoor, data["id"], args, report)}
+
+
+def ask_tandoor(args):
+    """Die Angaben kommen als JSON über die Standardeingabe, der Zugang über die Umgebung: In den Argumenten könnte ihn jedes Programm lesen."""
+    def work(report):
+        with Tandoor(os.environ["TANDOOR_URL"], os.environ["TANDOOR_TOKEN"]) as tandoor:
+            return {"ergebnis": TANDOOR[args.tandoor](tandoor, json.load(sys.stdin), args, report)}
+    return answer_app(work)
 
 
 def pack_for_app(target):

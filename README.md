@@ -8,14 +8,16 @@ Liest Rezepte aus PDFs, Scans, Fotos, kurzen Kochvideos und Rezeptseiten im Netz
 | PDFs, Scans, Fotos | ja | ja |
 | Reels, YouTube Shorts, TikToks und Rezeptseiten per Link | ja, auch über das Menü „Dienste“ | ja, auch über „Teilen“ auf dem Handy |
 | Gesprochenes in Videos | großes Whisper-Modell (genauer) | kleines Whisper-Modell (schont den Server) |
+| Vorhandene Rezepte in Tandoor prüfen, Nährwerte ergänzen | ja | ja |
 | Bilder für Rezepte nachrüsten, die schon in Tandoor sind | ja | nein |
+| Benachrichtigung aufs Handy, wenn ein Rezept fertig ist | nein | ja |
 | Anleitung | diese Seite und [app/README.md](app/README.md) | [web/README.md](web/README.md) |
 
 **Der Rest dieser Seite beschreibt die Mac-App.** Tags, Zutaten je Schritt, die Bildersuche und die Grenzen beim Lesen gelten auch für die Web-App.
 
 Das Lesen läuft komplett auf dem eigenen Mac: Die Texterkennung von macOS liest die Seiten, ein lokales Sprachmodell in [LM Studio](https://lmstudio.ai) ordnet den Text. Danach vergleicht die App das Ergebnis mit dem erkannten Text und markiert, was man prüfen sollte.
 
-Ins Netz geht die App nur für die **Bildersuche**, und zwar mit dem Namen des Gerichts (siehe [Bilder](#bilder), lässt sich ausschalten), und für **Links**, die du ihr gibst (siehe [Videos und Rezeptseiten](#videos-und-rezeptseiten)). Alles andere bleibt auf dem Mac, bis man Rezepte an das eigene Tandoor sendet.
+Ins Netz geht die App nur für die **Bildersuche**, und zwar mit dem Namen des Gerichts (siehe [Bilder](#bilder), lässt sich ausschalten), für **Links**, die du ihr gibst (siehe [Videos und Rezeptseiten](#videos-und-rezeptseiten)), und wenn du **Nährwerte** ergänzen lässt (siehe [Vorhandene Rezepte prüfen](#vorhandene-rezepte-prüfen)). Alles andere bleibt auf dem Mac, bis man Rezepte an das eigene Tandoor sendet.
 
 Dies ist ein privates Projekt und kein Teil von Tandoor.
 
@@ -53,7 +55,7 @@ Die Liste bleibt nach dem Beenden erhalten, auch mit deinen Änderungen. Was noc
 
 ### Videos und Rezeptseiten
 
-⌘L oder das Ketten-Symbol öffnet das Feld für einen Link. Schneller geht es so:
+⌘L oder das Ketten-Symbol öffnet das Feld für Links, mehrere gehen auf einmal (je Zeile einer). Schneller geht es so:
 
 - Link aus dem Browser ins Fenster ziehen.
 - In einer anderen App einen Link oder Text markieren, dann Menü der App → „Dienste“ → „Mit Rezept2Tandoor lesen“.
@@ -67,6 +69,33 @@ Die Liste bleibt nach dem Beenden erhalten, auch mit deinen Änderungen. Was noc
 - Nach außen geht nur der Abruf des Videos oder der Seite, dazu höchstens einmal am Tag die Frage nach einer neuen Version von yt-dlp. Der Link steht später in Tandoor als Quelle.
 - Zeigt eine Plattform das Video nur nach Anmeldung, kannst du im Fenster für den Link einen Browser wählen, aus dem yt-dlp die Anmeldung übernimmt. Ein Zweitkonto ist besser, weil Plattformen Konten wegen automatischer Abrufe sperren können.
 - Mengen aus gesprochenem Text immer kurz prüfen, Whisper verhört sich.
+
+### Gibt es das Rezept schon?
+
+Ist die App mit Tandoor verbunden, sucht sie dort nach jedem Lesen und Umbenennen Rezepte mit gleichem oder ähnlichem Namen. Findet sie etwas, steht das vorhandene Rezept mit Bild, Zutaten und Zubereitung oben beim neuen, und vor dem Senden fragt die App nach. Tandoor selbst überspringt nur genau gleiche Namen.
+
+### Mit einem anderen Modell noch einmal lesen
+
+Ist ein Rezept schlecht gelesen, geht es über „Mit anderem Modell lesen“ noch einmal, mit jedem passenden Modell aus LM Studio. Die bisherige Fassung bleibt samt deinen Änderungen erhalten, ein Knopf wechselt zwischen beiden. Scheitert der zweite Versuch, bleibt alles, wie es war.
+
+### Vorhandene Rezepte prüfen
+
+⇧⌘P oder das Symbol mit der Liste öffnet „Rezepte in Tandoor prüfen“ (in der Web-App unter der Liste). Die App geht alle Rezepte in Tandoor durch und **ändert dabei nichts**. Sie nennt:
+
+- fehlende Bilder, Schlagwörter, Zeiten, Zutaten, Zubereitung und Nährwerte
+- wahrscheinlich doppelte Rezepte (fast gleicher Name oder dieselbe Quelle)
+- Mengen, die im Namen der Zutat stehen („2 EL Zucker“), fehlende Mengen, kaputte Zeichen und HTML-Reste
+- Rezepte, bei denen alle Zutaten in einem einzigen Schritt stehen
+- Zutaten und Einheiten in mehreren Schreibweisen („Zwiebel“ und „Zwiebeln“, „EL“ und „Esslöffel“)
+
+**Nährwerte ergänzen.** Tandoor rechnet Nährwerte selbst aus, wenn sie bei den Zutaten stehen, und kann sie aus der [Datenbank des US-Landwirtschaftsministeriums](https://fdc.nal.usda.gov) holen. Die App nimmt dir die Handarbeit ab: „Fehlendes ergänzen“ sucht zu jeder Zutat ohne Werte den passenden Eintrag und schätzt mit dem Modell, was ein Stück oder ein Esslöffel wiegt. Du siehst beides, kannst es ändern und trägst es erst dann ein.
+
+- Die Nährwerte kommen aus der Datenbank, nie vom Modell. Nur die Gewichte sind geschätzt.
+- Zutaten, die schon Nährwerte haben, bleiben unberührt, auch wenn nur ein Teil eingetragen ist.
+- Fehlen in Tandoor die Nährwertarten Kalorien, Fett, Kohlenhydrate oder Eiweiß, legt die App sie dabei an.
+- Die Angaben hängen in Tandoor an der Zutat und gelten damit für alle Rezepte, in denen sie vorkommt.
+- **Schlüssel:** Ohne eigenen Schlüssel erlaubt die Datenbank nur etwa 30 Anfragen in der Stunde, das reicht für ein bis zwei Rezepte. Einen kostenlosen gibt es unter [fdc.nal.usda.gov/api-key-signup](https://fdc.nal.usda.gov/api-key-signup). Er gehört als Umgebungsvariable `FDC_API_KEY` in den Stack von **Tandoor**, nicht in diese App.
+- An die Datenbank gehen nur die Namen der Zutaten auf Englisch. Die Anfrage stellt dein Tandoor-Server.
 
 ### Modell wählen
 

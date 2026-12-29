@@ -100,6 +100,13 @@ class LMStudio(unittest.TestCase):
         self.assertEqual(self.pfade(), ["unload", "load", "completions"])
         self.assertEqual([len(e["loaded_instances"]) for e in self.server.liste["models"]], [1, 1])
 
+    def test_anderes_modell_ersetzt_das_eigene_nicht_das_fremde(self):
+        self.modelle(eintrag("gemma"), eintrag("qwen"), eintrag("fremd", [("fremd", 20000)]))
+        self.frage()
+        self.frage("qwen")
+        self.assertEqual([len(e["loaded_instances"]) for e in self.server.liste["models"]], [0, 1, 1])
+        self.assertEqual(m.GELADEN, ["qwen"])
+
     def test_inzwischen_entladen(self):
         self.modelle(eintrag("gemma"))
         self.frage()

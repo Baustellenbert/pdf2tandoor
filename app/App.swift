@@ -35,6 +35,7 @@ struct Rezept2TandoorApp: App {
         Window("Rezept2Tandoor", id: "haupt") {
             Hauptfenster().environmentObject(AppDelegate.ablage)
                 .environmentObject(AppDelegate.ablage.bilder).environmentObject(AppDelegate.ablage.nachruesten)
+                .environmentObject(AppDelegate.ablage.sammlung)
         }
         .defaultSize(width: 980, height: 700)
         .commands {
@@ -42,10 +43,11 @@ struct Rezept2TandoorApp: App {
                 Button("Tandoor verbinden …") { AppDelegate.ablage.zugangOffen = true }.keyboardShortcut(",")
             }
             CommandGroup(after: .newItem) {
-                Button("Link hinzufügen …") { AppDelegate.ablage.linkOffen = true }.keyboardShortcut("l")
+                Button("Links hinzufügen …") { AppDelegate.ablage.linkOffen = true }.keyboardShortcut("l")
                 Button("Kochbuch wählen …") { AppDelegate.ablage.kochbuchOffen = true }.keyboardShortcut("k")
                 Button("Gesendete aus der Liste entfernen") { AppDelegate.ablage.gesendeteEntfernen() }
                 Button("Bilder für Tandoor …") { AppDelegate.ablage.bilder.offen = true }.keyboardShortcut("b")
+                Button("Rezepte in Tandoor prüfen …") { AppDelegate.ablage.sammlung.offen = true }.keyboardShortcut("p", modifiers: [.command, .shift])
                 Button("Openverse-Konto …") { AppDelegate.ablage.bilder.kontoOffen = true }
                 Toggle("Bilder im Netz suchen", isOn: Binding(get: { AppDelegate.ablage.bilder.imNetz }, set: { AppDelegate.ablage.bilder.imNetz = $0 }))
             }
@@ -56,6 +58,7 @@ struct Rezept2TandoorApp: App {
 struct Hauptfenster: View {
     @EnvironmentObject var ablage: Ablage
     @EnvironmentObject var bilder: BildSucher
+    @EnvironmentObject var sammlung: Sammlung
     @State private var oeffnen = false
     @State private var darueber = false
 
@@ -63,7 +66,7 @@ struct Hauptfenster: View {
         NavigationSplitView {
             List(selection: $ablage.auswahl) {
                 ForEach(ablage.auftraege) { auftrag in
-                    AuftragZeile(auftrag: auftrag)
+                    AuftragZeile(auftrag: auftrag, schonDa: auftrag.ergebnisse.contains { !ablage.vorhandene($0).isEmpty })
                         .contextMenu {
                             if auftrag.gesendet { Button("Noch einmal senden") { ablage.erneutSenden(auftrag.id) }.disabled(ablage.sendet) }
                             Button("Entfernen") { ablage.entfernen(auftrag.id) }
@@ -83,7 +86,7 @@ struct Hauptfenster: View {
                     Text("PDFs, Scans, Fotos oder Links zu Reels, Shorts, TikToks und Rezeptseiten")
                 } actions: {
                     Button("Dateien auswählen …") { oeffnen = true }.buttonStyle(.borderedProminent)
-                    Button("Link hinzufügen …") { ablage.linkOffen = true }
+                    Button("Links hinzufügen …") { ablage.linkOffen = true }
                 }
             }
         }
@@ -98,7 +101,8 @@ struct Hauptfenster: View {
         } isTargeted: { darueber = $0 }
         .toolbar {
             ToolbarItem { Button("Hinzufügen", systemImage: "plus") { oeffnen = true }.help("PDFs oder Bilder hinzufügen") }
-            ToolbarItem { Button("Link hinzufügen", systemImage: "link") { ablage.linkOffen = true }.help("Reel, Short, TikTok oder Rezeptseite lesen") }
+            ToolbarItem { Button("Links hinzufügen", systemImage: "link") { ablage.linkOffen = true }.help("Reels, Shorts, TikToks oder Rezeptseiten lesen") }
+            ToolbarItem { Button("Rezepte in Tandoor prüfen", systemImage: "checklist") { sammlung.offen = true }.help("Lücken und Doppeltes in Tandoor finden, Nährwerte ergänzen") }
             ToolbarItem { Button("Bilder für Tandoor", systemImage: "photo.on.rectangle") { bilder.offen = true }.help("Rezepte in Tandoor ohne Bild finden und mit Bildern versehen") }
             ToolbarItem {
                 Button("Als ZIP sichern", systemImage: "square.and.arrow.down") { ablage.sichern() }
@@ -119,6 +123,13 @@ struct Hauptfenster: View {
         .sheet(isPresented: $ablage.kochbuchOffen) { KochbuchAnsicht() }
         .sheet(isPresented: $bilder.offen) { NachruestAnsicht() }
         .sheet(isPresented: $bilder.kontoOffen) { OpenverseAnsicht() }
+        .sheet(isPresented: $sammlung.offen) { SammlungAnsicht() }
+        .confirmationDialog("Gibt es schon in Tandoor?", isPresented: .init(get: { ablage.doppeltFrage != nil }, set: { if !$0 { ablage.doppeltFrage = nil } })) {
+            Button("Trotzdem senden") { ablage.senden(auchDoppelte: true) }
+            Button("Abbrechen", role: .cancel) {}
+        } message: {
+            Text("Zu diesen Rezepten gibt es dort etwas mit gleichem oder ähnlichem Namen: \((ablage.doppeltFrage ?? []).joined(separator: ", ")). Das vorhandene steht oben beim jeweiligen Rezept.")
+        }
         .sheet(item: .init(get: { ablage.seitenFragen.first }, set: { _ in })) { SeitenAnsicht(frage: $0).interactiveDismissDisabled() }
         .bildHinweise(bilder)
         .alert(sendeTitel, isPresented: .init(get: { ablage.gesendet != nil }, set: { if !$0 { ablage.gesendet = nil } })) {
@@ -209,6 +220,7 @@ struct Hauptfenster: View {
 
 struct AuftragZeile: View {
     let auftrag: Auftrag
+    let schonDa: Bool
 
     var body: some View {
         HStack {
@@ -228,6 +240,8 @@ struct AuftragZeile: View {
             case .fertig:
                 if auftrag.erledigt {
                     Image(systemName: "paperplane.circle.fill").foregroundStyle(.green)
+                } else if schonDa {
+                    Image(systemName: "doc.on.doc.fill").foregroundStyle(.orange).help("Gibt es wohl schon in Tandoor")
                 } else if auftrag.ergebnisse.contains(where: { !$0.hints.isEmpty }) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 } else {
@@ -300,6 +314,7 @@ struct AuftragAnsicht: View {
             }
         case .fertig:
             Form {
+                Section { anderesModell }
                 ForEach($auftrag.ergebnisse) { $ergebnis in
                     RezeptFelder(ergebnis: $ergebnis, original: auftrag.originale) {
                         let id = ergebnis.id
@@ -311,4 +326,24 @@ struct AuftragAnsicht: View {
             .formStyle(.grouped)
         }
     }
+
+    private var anderesModell: some View {
+        LabeledContent(auftrag.ergebnisse.first?.modell.map { "Gelesen mit \(name($0))" } ?? "Gelesen") {
+            HStack {
+                if let andere = auftrag.vorher.first {
+                    Button(andere.modell.map { "Zur Fassung von \(name($0))" } ?? "Zur anderen Fassung") { auftrag.tauschen() }
+                }
+                Menu("Mit anderem Modell lesen") {
+                    ForEach(ablage.modelle.filter { $0.geeignet && $0.schluessel != auftrag.ergebnisse.first?.modell }) { modell in
+                        Button(modell.zusatz.isEmpty ? modell.name : "\(modell.name) (\(modell.zusatz))") { ablage.neuLesen(auftrag.id, mit: modell.schluessel) }
+                    }
+                }
+                .fixedSize()
+                .help("Die bisherige Fassung bleibt, du kannst danach zwischen beiden wechseln")
+            }
+            .disabled(ablage.sendet)
+        }
+    }
+
+    private func name(_ schluessel: String) -> String { ablage.modelle.first { $0.schluessel == schluessel }?.name ?? schluessel }
 }

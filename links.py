@@ -21,6 +21,15 @@ def finden(text):
     return next((link for link in gefunden if plattform(link)), gefunden[0] if gefunden else None)
 
 
+def liste(text):
+    """Alle Links einer eingefügten Liste. Aus einer Zeile mit Text drumherum, wie Apps sie teilen, zählt nur der beste."""
+    gefunden = []
+    for zeile in (text or "").splitlines():
+        rest = re.sub(r"https?://\S+|[\s,;]+", "", zeile)
+        gefunden += [finden(zeile)] if rest else alle(zeile)
+    return list(dict.fromkeys(link for link in gefunden if link))
+
+
 def plattform(link):
     """Name der Videoplattform, None bei jeder anderen Seite."""
     name = host(link)

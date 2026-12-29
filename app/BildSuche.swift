@@ -241,7 +241,7 @@ final class BildSucher: ObservableObject {
             aktuell = aufgabe
             if case .neu(let id) = aufgabe.ziel { stand[id] = .sucht }
             do {
-                let antwort = try await laeufer.suchen(id: aufgabe.id, name: aufgabe.name, modell: ablage.modellArgumente)
+                let antwort = try await laeufer.suchen(id: aufgabe.id, name: aufgabe.name, modell: ablage.modellArgumente())
                 fehlerInFolge = 0
                 ablage.geladenMerken(antwort.geladen)
                 if let text = antwort.anmeldung, !text.isEmpty, text != anmeldungGemeldet {

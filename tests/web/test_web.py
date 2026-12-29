@@ -5,6 +5,7 @@ Aufruf im Projektordner: python -m unittest discover tests/web
 import copy
 import io
 import json
+import re
 import sys
 import tempfile
 import time
@@ -26,7 +27,7 @@ import quellen  # noqa: E402
 import videos  # noqa: E402
 import webseiten  # noqa: E402
 from modell import RezeptFehler  # noqa: E402
-from web import tandoor as t  # noqa: E402
+import tandoor as t  # noqa: E402
 from web.server import Konfig, erstellen  # noqa: E402
 
 REEL = "https://www.instagram.com/reel/abc/"
@@ -102,16 +103,15 @@ class Zugriff(Grundlage):
     def test_ohne_anmeldung_geht_nichts(self):
         offen = {("POST", "/api/anmelden"), ("POST", "/api/abmelden")}
         geprueft = 0
-        for route in self.app.routes:
-            for router_route in getattr(getattr(route, "original_router", None), "routes", [route]):
-                pfad = getattr(router_route, "path", "")
-                for methode in getattr(router_route, "methods", None) or ():
-                    if not pfad.startswith("/api/") or (methode, pfad) in offen or methode == "HEAD":
-                        continue
-                    geprueft += 1
-                    with self.subTest(f"{methode} {pfad}"):
-                        self.assertEqual(self.netz.request(methode, pfad.replace("{", "").replace("}", "")).status_code, 401)
-        self.assertGreaterEqual(geprueft, 15)
+        for pfad, methoden in self.app.openapi()["paths"].items():
+            for methode in methoden:
+                if not pfad.startswith("/api/") or (methode.upper(), pfad) in offen:
+                    continue
+                geprueft += 1
+                with self.subTest(f"{methode} {pfad}"):
+                    self.assertEqual(self.netz.request(methode, re.sub(r"{\w+}", "1", pfad)).status_code, 401)
+        self.assertGreaterEqual(geprueft, 30)
+        self.assertTrue(any("/tandoor/" in p for p in self.app.openapi()["paths"]))
 
     def test_passwort_und_abmelden(self):
         self.assertEqual(self.netz.post("/api/anmelden", json={"passwort": "falsch"}).status_code, 403)
@@ -161,6 +161,27 @@ class Liste(Grundlage):
         zweiter = self.netz.post("/api/links", json={"text": f"{REEL}?igsh=2"}).json()
         self.assertEqual(erster["id"], zweiter["id"])
         self.assertEqual(self.netz.post("/api/links", json={"text": "http://192.168.1.5/reel/1"}).status_code, 422)
+
+    def test_mehrere_links(self):
+        text = f"{REEL}\nhttps://youtu.be/abcdefghijk, https://www.tiktok.com/@a/video/123\nSchau mal: https://rezepte.example/suppe"
+        self.assertIn("4 Links", self.netz.post("/api/links", json={"text": text, "liste": True}).json()["meldung"])
+        self.assertIn("schon in der Liste", self.netz.post("/api/links", json={"text": text + "\nhttps://rezepte.example/b", "liste": True}).json()["meldung"])
+        self.assertEqual(len(self.netz.get("/api/auftraege").json()["auftraege"]), 5)
+        viele = "\n".join(f"https://rezepte.example/{n}" for n in range(51))
+        self.assertEqual(self.netz.post("/api/links", json={"text": viele, "liste": True}).status_code, 422)
+
+    def test_geteilt_zaehlt_nur_ein_link(self):
+        self.netz.post("/api/links", json={"text": f"{REEL} https://werbung.example/x"})
+        self.assertEqual(len(self.netz.get("/api/auftraege").json()["auftraege"]), 1)
+
+    def test_vorhandenes_rezept_wird_gezeigt(self):
+        self.tandoor.rezepte[7] = nachbau.tandoor_rezept(7, "Kartoffel-Suppe", [nachbau.zutat(1, 1, "Kartoffeln", 500.0, "g")])
+        self.tandoor.rezepte[8] = {"name": "Karottensuppe"}
+        pfad = self.rezept_anlegen("Kartoffelsuppe")
+        gefunden, = self.netz.get(pfad + "/vorhandene").json()
+        self.assertEqual((gefunden["id"], gefunden["gleich"], gefunden["zutaten"], gefunden["schritte"]), (7, False, ["500 g Kartoffeln"], ["Kochen."]))
+        self.assertEqual(gefunden["adresse"], f"{self.tandoor.adresse}/recipe/7")
+        self.assertTrue(self.netz.get("/api/auftraege").json()["auftraege"][0]["rezepte"][0]["schon_da"])
 
     def test_dateien(self):
         bild = ("a.jpg", b"x", "image/jpeg")
@@ -324,6 +345,29 @@ class Lesen(Grundlage):
             self.netz.post("/api/links", json={"text": REEL})
             auftrag, = self.warten("fehler")
         self.assertIn("kein Rezept", auftrag["meldung"])
+
+    def test_neu_lesen_und_tauschen(self):
+        self.tandoor.rezepte[1] = {"name": "Nudeln mit Tomaten"}
+        with mock.patch.object(videos, "laden", lambda *_: ({"title": "Nudeln", "description": "250 g Nudeln, 3 EL Olivenöl"}, [], None)), \
+                mock.patch.object(self.app.state.arbeiter.push, "senden") as nachricht:
+            self.netz.post("/api/links", json={"text": REEL})
+            auftrag, = self.warten()
+            self.assertTrue(auftrag["rezepte"][0]["schon_da"])
+            self.assertEqual(nachricht.call_args.args[0], "Rezept ist fertig")
+            erste = auftrag["rezepte"][0]["id"]
+            self.assertEqual(self.netz.get(f"/api/rezepte/{auftrag['id']}/{erste}").json()["modell"], "probe")
+            self.netz.post(f"/api/auftraege/{auftrag['id']}/neu-lesen", json={"modell": "probe"})
+            auftrag, = self.warten()
+            zweite = auftrag["rezepte"][0]["id"]
+            self.assertNotEqual(erste, zweite)
+            self.assertEqual(self.netz.get(f"/api/rezepte/{auftrag['id']}/{zweite}").json()["andere_fassung"], "probe")
+            self.assertEqual(self.netz.post(f"/api/auftraege/{auftrag['id']}/tauschen").json()["rezept"], erste)
+            # Findet das andere Modell nichts, bleibt die bisherige Fassung
+            self.lm.rezepte = []
+            self.netz.post(f"/api/auftraege/{auftrag['id']}/neu-lesen", json={"modell": "probe"})
+            auftrag, = self.warten()
+        self.assertEqual(auftrag["rezepte"][0]["id"], erste)
+        self.assertIn("Neu lesen hat nicht geklappt", auftrag["meldung"])
 
     def test_wartet_auf_lm_studio(self):
         """Der Rechner mit LM Studio ist aus: Der Auftrag scheitert nicht, sondern kommt dran, sobald er läuft."""

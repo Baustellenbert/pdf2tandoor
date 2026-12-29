@@ -217,9 +217,10 @@ struct Ergebnis: Codable, Equatable, Identifiable {
     var photo_source: BildQuelle?      // gesetzt, wenn das Bild aus dem Netz stammt
     var hints: [String]
     var tag_info: String
+    var modell: String?                // welches Modell gelesen hat
     var versand: Versand?              // gesetzt, sobald das Rezept in Tandoor ist. Die Engine kennt das Feld nicht.
 
-    enum CodingKeys: CodingKey { case recipe, photo, photo_source, hints, tag_info }
+    enum CodingKeys: CodingKey { case recipe, photo, photo_source, hints, tag_info, modell }
 
     /// Für den Export: leere Zutaten entfernen, Reihenfolge neu nummerieren.
     var bereinigt: Ergebnis {

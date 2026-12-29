@@ -65,13 +65,13 @@ RAND = ".,;:!?()„“\"'"
 ZEIT = re.compile(r"(?i)(?<![\d,.])(\d+(?:[.,]\d+)?|½|\d+\s*½)(?:\s*(?:-|–|bis)\s*(\d+(?:[.,]\d+)?))?\s*(min\b|minuten?\b|std\b|stunden?\b)")
 
 
-def _liste(anzahl, **felder):
+def nummerierte_liste(anzahl, **felder):
     eintrag = {"type": "object", "properties": {"nummer": {"type": "integer"}, **felder}, "required": ["nummer", *felder]}
     return {"type": "object", "required": ["zeilen"],
             "properties": {"zeilen": {"type": "array", "items": eintrag, "minItems": anzahl, "maxItems": anzahl}}}
 
 
-def _antworten(antwort, anzahl):
+def nach_nummer(antwort, anzahl):
     """Die Einträge nach Nummer, nur die gültigen."""
     return {e["nummer"]: e for e in antwort["zeilen"] if 1 <= e["nummer"] <= anzahl}
 
@@ -163,7 +163,7 @@ def _fremde_zutaten(raw, bilder, nachgetragen, fragen):
     if not fraglich:
         return []
     prompt = FREMD_PROMPT.format(name=raw["name"], zeilen="\n".join(f"{n}. {i['zeile']}" for n, i in enumerate(fraglich, 1)))
-    antwort = _antworten(fragen(prompt, _liste(len(fraglich), in_der_zutatenliste=JA_NEIN), bilder), len(fraglich))
+    antwort = nach_nummer(fragen(prompt, nummerierte_liste(len(fraglich), in_der_zutatenliste=JA_NEIN), bilder), len(fraglich))
     fremd = [i for n, i in enumerate(fraglich, 1) if n in antwort and antwort[n]["in_der_zutatenliste"] == "nein"]
     raw["zutaten"] = [i for i in raw["zutaten"] if not any(i is f for f in fremd)]
     return [f"nicht übernommen, gehört wohl nicht zum Rezept: „{i['zeile']}“" for i in fremd]
@@ -230,7 +230,7 @@ def _verdeckte_woerter(raw, quelle, fragen):
     if not funde:
         return []
     zeilen = "\n".join(f"{n}. „{' '.join(satz.split())}“: „{teil}“ oder „{ganz}“?" for n, (_, teil, ganz, satz) in enumerate(funde, 1))
-    antwort = _antworten(fragen(TEILWORT_PROMPT.format(name=raw["name"], zeilen=zeilen), _liste(len(funde), wort=STR), ()), len(funde))
+    antwort = nach_nummer(fragen(TEILWORT_PROMPT.format(name=raw["name"], zeilen=zeilen), nummerierte_liste(len(funde), wort=STR), ()), len(funde))
     hinweise = []
     for n, (step, teil, ganz, _) in enumerate(funde, 1):
         if n in antwort and _kern(antwort[n]["wort"]) == _kern(ganz):
@@ -249,8 +249,8 @@ def _zuordnen(raw, fragen, stichwort):
     zutaten, anzahl = raw["zutaten"], len(raw["schritte"])
     liste = "\n".join(f"{n}. [{i['gruppe'].strip(' :') or 'ohne Gruppe'}] {i['name']}" for n, i in enumerate(zutaten, 1))
     prompt = SCHRITT_PROMPT.format(name=raw["name"], schritte=_nummeriert(raw), zutaten=liste)
-    schema = _liste(len(zutaten), stelle=STR, schritt={"type": "integer", "enum": list(range(1, anzahl + 1))})
-    antwort = _antworten(fragen(prompt, schema, ()), len(zutaten))
+    schema = nummerierte_liste(len(zutaten), stelle=STR, schritt={"type": "integer", "enum": list(range(1, anzahl + 1))})
+    antwort = nach_nummer(fragen(prompt, schema, ()), len(zutaten))
     if len(antwort) == len(zutaten) and all(1 <= e["schritt"] <= anzahl for e in antwort.values()):
         for (n, item), genannt in zip(enumerate(zutaten, 1), stichwort(raw)):
             wahl = antwort[n]["schritt"] - 1
@@ -271,7 +271,7 @@ def _zeiten(raw, fragen):
     stellen = "\n".join(f"{n}. {' '.join(m[0].split())} (in: „{' '.join(text[max(0, m.start() - 60):m.end() + 40].split())}“)"
                         for n, (text, m) in enumerate(funde, 1))
     prompt = ZEIT_PROMPT.format(name=raw["name"], schritte=_nummeriert(raw), zeiten=stellen)
-    antwort = _antworten(fragen(prompt, _liste(len(funde), art={"type": "string", "enum": ["warten", "arbeiten", "enthalten"]}), ()), len(funde))
+    antwort = nach_nummer(fragen(prompt, nummerierte_liste(len(funde), art={"type": "string", "enum": ["warten", "arbeiten", "enthalten"]}), ()), len(funde))
     if len(antwort) == len(funde):
         summe = {art: sum(_minuten(m) for n, (_, m) in enumerate(funde, 1) if antwort[n]["art"] == art) for art in ("warten", "arbeiten")}
         raw["wartezeit_min"], raw["arbeitszeit_min"] = summe["warten"], summe["arbeiten"]

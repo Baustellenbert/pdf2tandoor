@@ -7,15 +7,17 @@ import uuid
 import bilder
 import modell
 import quellen
+from tandoor import Tandoor, TandoorFehler
 
 WARTEN = 30             # Sekunden bis zum nächsten Versuch, wenn LM Studio nicht erreichbar ist
 ENTLADEN_NACH = 300     # so lange bleibt das Modell nach dem letzten Rezept im Speicher
 
 
 class Arbeiter(threading.Thread):
-    def __init__(self, speicher, konfig):
+    def __init__(self, speicher, konfig, push):
         super().__init__(daemon=True, name="arbeiter")
-        self.speicher, self.konfig = speicher, konfig
+        self.speicher, self.konfig, self.push = speicher, konfig, push
+        self.modell_frei = threading.Lock()     # hält, wer das Modell gerade fragt, sonst würde es ihm mittendrin entladen
         self._signal, self._ende = threading.Event(), False
 
     def wecken(self):
@@ -30,12 +32,14 @@ class Arbeiter(threading.Thread):
             self._signal.clear()
             try:
                 auftrag = self.speicher.naechster()
-                pause = self.bearbeiten(auftrag) if auftrag else ENTLADEN_NACH
+                with self.modell_frei:
+                    pause = self.bearbeiten(auftrag) if auftrag else ENTLADEN_NACH
             except Exception:       # der Hintergrund darf nicht stehen bleiben
                 traceback.print_exc()
                 pause = WARTEN
             if pause and not self._ende and not self._signal.wait(pause) and not auftrag:
-                modell.aufraeumen(self.konfig.lmstudio)
+                with self.modell_frei:
+                    modell.aufraeumen(self.konfig.lmstudio)
         modell.aufraeumen(self.konfig.lmstudio)
 
     def modellfehler(self):
@@ -45,6 +49,13 @@ class Arbeiter(threading.Thread):
             return ""
         except modell.ModellFehler as e:
             return str(e)
+
+    def modell(self):
+        """Das eingestellte Modell, sonst das geladene."""
+        try:
+            return self.speicher.einstellung("modell") or modell.aussuchen(self.konfig.lmstudio)
+        except modell.ModellFehler as e:
+            raise modell.RezeptFehler(str(e).replace("mit --modell und einem von diesen Namen", "in den Einstellungen. Zur Wahl stehen"))
 
     def bearbeiten(self, auftrag):
         """Gibt zurück, wie lange bis zum nächsten Auftrag zu warten ist."""
@@ -61,24 +72,50 @@ class Arbeiter(threading.Thread):
             if fehler:      # mittendrin ausgegangen: später noch einmal
                 self.speicher.setzen(kennung, stand="wartet", meldung=f"Wartet auf LM Studio. {fehler}")
                 return WARTEN
-            self.speicher.setzen(kennung, stand="fehler", meldung=str(e))
+            self.gescheitert(auftrag, str(e))
             return 0
         except Exception as e:
             traceback.print_exc()
-            self.speicher.setzen(kennung, stand="fehler", meldung=f"Unerwarteter Fehler: {type(e).__name__}: {e}")
+            self.gescheitert(auftrag, f"Unerwarteter Fehler: {type(e).__name__}: {e}")
             return 0
         if not self.speicher.pfad(kennung).is_dir():        # inzwischen gelöscht
             return 0
         rezepte = []
         for ergebnis in ergebnisse:
             foto, eintrag = ergebnis.pop("photo"), {**ergebnis, "id": uuid.uuid4().hex, "bild": 0, "versand": None,
-                                                    "kochbuch": auftrag["optionen"].get("kochbuch")}
+                                                    "kochbuch": auftrag["optionen"].get("kochbuch"), "schon_da": self.schon_da(ergebnis["recipe"]["name"])}
             if foto:
                 self.speicher.bild(kennung, eintrag["id"]).write_bytes(foto)
                 eintrag["bild"] = 1
             rezepte.append(eintrag)
         self.speicher.setzen(kennung, stand="fertig", meldung="", rezepte=rezepte)
+        namen = ", ".join(r["recipe"]["name"] for r in rezepte)
+        doppelt = " Etwas Ähnliches gibt es schon in Tandoor." if any(r["schon_da"] for r in rezepte) else ""
+        self.push.senden("Rezept ist fertig" if len(rezepte) == 1 else f"{len(rezepte)} Rezepte sind fertig", namen + "." + doppelt,
+                         f"/#/rezept/{kennung}/{rezepte[0]['id']}" if len(rezepte) == 1 else "/")
         return 0
+
+    def gescheitert(self, auftrag, grund):
+        """War es ein zweiter Versuch mit einem anderen Modell, bleibt die bisherige Fassung."""
+        optionen = dict(auftrag["optionen"])
+        vorher = optionen.pop("vorher", None)
+        if vorher:
+            optionen.pop("modell", None)
+            self.speicher.setzen(auftrag["id"], stand="fertig", rezepte=vorher, optionen=optionen, meldung=f"Neu lesen hat nicht geklappt: {grund}")
+        else:
+            self.speicher.setzen(auftrag["id"], stand="fehler", meldung=grund)
+        self.push.senden("Rezept nicht gelesen", f"{auftrag['titel']}: {grund}")
+
+    def schon_da(self, name):
+        """Gibt es in Tandoor schon etwas mit diesem Namen? Ohne Verbindung gilt das als nein, die Ansicht des Rezepts sieht noch einmal nach."""
+        if not (self.konfig.tandoor_url and self.konfig.tandoor_token):
+            return False
+        try:
+            with Tandoor(self.konfig.tandoor_url, self.konfig.tandoor_token) as tandoor:
+                return bool(tandoor.vorhandene(name, 1))
+        except TandoorFehler as e:
+            print(f"Suche in Tandoor: {e}", file=sys.stderr, flush=True)
+            return False
 
     def lesen(self, auftrag):
         kennung, ordner = auftrag["id"], self.speicher.pfad(auftrag["id"])
@@ -86,10 +123,7 @@ class Arbeiter(threading.Thread):
         def melden(text):
             self.speicher.setzen(kennung, meldung=text)
 
-        try:
-            name = self.speicher.einstellung("modell") or modell.aussuchen(self.konfig.lmstudio)
-        except modell.ModellFehler as e:
-            raise modell.RezeptFehler(str(e).replace("mit --modell und einem von diesen Namen", "in den Einstellungen. Zur Wahl stehen"))
+        name = auftrag["optionen"].get("modell") or self.modell()
         daten = self.konfig.daten
         optionen = quellen.Optionen(modell=name, lmstudio=self.konfig.lmstudio, seiten=auftrag["optionen"].get("seiten"), ablage=daten,
                                     whisper=self.konfig.whisper, cookies=daten / "cookies.txt", max_minuten=self.konfig.max_minuten,

@@ -24,7 +24,11 @@ class Optionen:
 
 
 def auswerten(quelle, optionen, melden=lambda text: None):
-    """quelle ist ein Link oder eine Liste zusammengehöriger Dateien. Rückgabe wie auswertung.process()."""
+    """quelle ist ein Link oder eine Liste zusammengehöriger Dateien. Rückgabe wie auswertung.process(), dazu, welches Modell gelesen hat."""
+    return [{**ergebnis, "modell": optionen.modell} for ergebnis in _lesen(quelle, optionen, melden)]
+
+
+def _lesen(quelle, optionen, melden):
     if not isinstance(quelle, str):
         return auswertung.process(quelle, optionen, melden)
     if not links.plattform(quelle):

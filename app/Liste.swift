@@ -14,6 +14,28 @@ struct Auftrag: Identifiable {
     var kochbuch: Kochbuch?
     var link: URL?              // Video oder Rezeptseite, dann gibt es keine Dateien
     var fortschritt: String?    // was die Engine gerade tut
+    var modell: String?         // nur beim Neulesen: das Modell dafür
+    var vorher: [Ergebnis] = [] // die Fassung des anderen Modells
+
+    /// Holt die andere Fassung nach vorn. Die jetzige bleibt aufgehoben.
+    mutating func tauschen() {
+        guard stand == .fertig, !vorher.isEmpty else { return }
+        swap(&ergebnisse, &vorher)
+    }
+
+    /// Übernimmt das Ergebnis der Engine. Scheitert ein Neulesen, bleibt die bisherige Fassung. Gibt dann den Grund zurück.
+    mutating func gelesen(_ neu: [Ergebnis], _ neuerStand: Stand) -> String? {
+        fortschritt = nil
+        modell = nil
+        if case .fehler(let grund) = neuerStand, !ergebnisse.isEmpty {
+            stand = .fertig
+            return grund
+        }
+        if !ergebnisse.isEmpty { vorher = ergebnisse }
+        ergebnisse = neu
+        stand = neuerStand
+        return nil
+    }
 
     /// Was die Engine lesen soll.
     var quellen: [String] { link.map { [$0.absoluteString] } ?? kopien.map(\.path) }
@@ -41,6 +63,9 @@ final class ListenSpeicher {
         var versand: [Versand?]
         var kochbuch: Kochbuch?
         var link: URL?
+        var modell: String?
+        var vorher: [Ergebnis]?
+        var vorherVersand: [Versand?]?
     }
 
     private let wurzel: URL
@@ -56,7 +81,8 @@ final class ListenSpeicher {
         for (reihe, auftrag) in auftraege.enumerated() {
             let eintrag = Eintrag(reihe: reihe, dateien: auftrag.dateien, kopien: auftrag.kopien.map(\.lastPathComponent), seiten: auftrag.seiten,
                                   stand: auftrag.stand == .laeuft ? .wartet : auftrag.stand, ergebnisse: auftrag.ergebnisse,
-                                  versand: auftrag.ergebnisse.map(\.versand), kochbuch: auftrag.kochbuch, link: auftrag.link)
+                                  versand: auftrag.ergebnisse.map(\.versand), kochbuch: auftrag.kochbuch, link: auftrag.link,
+                                  modell: auftrag.modell, vorher: auftrag.vorher, vorherVersand: auftrag.vorher.map(\.versand))
             guard gesichert[auftrag.id] != eintrag else { continue }
             try FileManager.default.createDirectory(at: ordner(auftrag.id), withIntermediateDirectories: true)
             try JSONEncoder().encode(eintrag).write(to: datei(auftrag.id), options: .atomic)
@@ -75,7 +101,9 @@ final class ListenSpeicher {
         for id in namen.compactMap(UUID.init) {
             guard let daten = try? Data(contentsOf: datei(id)), let eintrag = try? JSONDecoder().decode(Eintrag.self, from: daten) else { continue }
             var auftrag = Auftrag(id: id, dateien: eintrag.dateien, kopien: eintrag.kopien.map { ordner(id).appendingPathComponent($0) },
-                                  seiten: eintrag.seiten, stand: eintrag.stand, ergebnisse: eintrag.ergebnisse, kochbuch: eintrag.kochbuch, link: eintrag.link)
+                                  seiten: eintrag.seiten, stand: eintrag.stand, ergebnisse: eintrag.ergebnisse, kochbuch: eintrag.kochbuch, link: eintrag.link,
+                                  modell: eintrag.modell, vorher: eintrag.vorher ?? [])
+            for (i, versand) in (eintrag.vorherVersand ?? []).enumerated() where auftrag.vorher.indices.contains(i) { auftrag.vorher[i].versand = versand }
             for (i, versand) in eintrag.versand.enumerated() where auftrag.ergebnisse.indices.contains(i) { auftrag.ergebnisse[i].versand = versand }
             if auftrag.erledigt {
                 try? FileManager.default.removeItem(at: ordner(id))
