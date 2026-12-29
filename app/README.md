@@ -169,18 +169,19 @@ Wähle ein kleineres Modell oder entlade in LM Studio andere Modelle.
 
 ## Grenzen
 
-**Geprüft:**
+**Geprüft** auf einem Mac mini (M4 Pro) mit macOS 27.3:
 
-- Ein frischer Klon in einem temporären Ordner, gebaut mit dem Standard und mit eigenen Einstellungen (`PYTHON`, `BAU`, `ZIEL`).
-- Der Fehlerfall mit falschem Python-Pfad und der Fehlerfall mit ungültigem `DEVELOPER_DIR`.
-- Die gebaute App startete mit `open` und lief mehrere Sekunden, danach habe ich sie wieder beendet.
+- Bau aus einem frischen Klon mit eigenem `BAU`. Die fertige App ist etwa 530 MB groß, weil sie ihr eigenes Python mitbringt.
+- Die Swift-Tests und die Python-Tests mit dem Python der App.
+- Lesen mit LM Studio und Gemma 4 12B: ein YouTube Short, ein TikTok und ein Instagram-Reel ohne Rezept.
+- Die App startet und läuft.
 
 **Nicht geprüft:**
 
-- **Ein echtes LM Studio.** Die Anbindung ist gegen einen nachgebauten Server getestet.
-- **Intel-Macs.** Der Pfad für Homebrew ist dort `/usr/local`, und ich habe den Bau auf einem Intel-Mac nicht versucht.
-- **Ältere macOS-Versionen.** Gebaut habe ich auf macOS 27.2 mit Apple-Chip. Das Skript setzt das Mindestsystem auf macOS 14.0. Ob die App auf macOS 14 bis 26 läuft, habe ich nicht geprüft. Ob eine unter macOS 27 gebaute App auf älterem macOS startet, ebenfalls nicht. Baue deshalb am besten auf dem Mac, auf dem die App laufen soll.
-- **Einen frischen Mac ohne Vorinstallation.** Der Testmac hatte Homebrew, Python 3.12 und die Command Line Tools bereits. Die Installationsschritte für Homebrew, Python und LM Studio habe ich nicht auf einem leeren Mac nachvollzogen.
-- **Python 3.10, 3.11 und 3.13.** Geprüft ist nur 3.12.
+- **Ein Instagram-Reel mit Rezept.** Das getestete wurde geladen und richtig als „kein Rezept“ erkannt.
+- **Die neuen Fenster von Hand**, also „Rezepte in Tandoor prüfen“, Dubletten und Neulesen in der App. Ihre Funktionen sind über die Engine an einem Tandoor 2.7.9 getestet, die Datenbank für Nährwerte war dabei nachgebaut.
+- **Intel-Macs.**
+- **Ältere macOS-Versionen.** Das Skript setzt das Mindestsystem auf macOS 14.0. Ob die App auf macOS 14 bis 26 läuft, ist nicht geprüft. Baue sie am besten auf dem Mac, auf dem sie laufen soll.
+- **Einen frischen Mac ohne Vorinstallation.** Der Testmac hatte die Command Line Tools und LM Studio schon.
 - **Der erste Start aus „Programme“.** Ich habe die App aus dem Bauordner gestartet, nicht nach dem Verschieben.
 - **Die Schlüsselbund-Abfrage nach einem Update.** Ich habe sie nicht gesehen.
