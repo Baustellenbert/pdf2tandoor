@@ -4,6 +4,52 @@ import Foundation
 
 struct Benannt: Codable, Equatable {
     var name: String
+    var plural_name: String?    // nur bei Zutaten und Einheiten, name ist dort die Einzahl
+}
+
+/// Liest Mengen, wie man sie tippt: „1/2“, „1½“, „1.500“, „2-3“. Gleiche Regeln wie parse_amount in zutaten.py.
+enum Menge {
+    /// Bei „2-3“ zählt die kleinere Zahl, die Spanne steht dann in notiz. nil, wenn es keine Menge ist.
+    static func lesen(_ text: String) -> (betrag: Double, notiz: String?)? {
+        let original = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        // „1½“ -> „1 1/2“
+        var klar = original.map { zeichen in
+            let zerlegt = String(zeichen).precomposedStringWithCompatibilityMapping
+            return zerlegt.contains("\u{2044}") && zerlegt.count > 1 ? " \(zerlegt)" : String(zeichen)
+        }.joined()
+        for strich in ["\u{2044}", "\u{2215}", "\u{FF0F}"] { klar = klar.replacingOccurrences(of: strich, with: "/") }
+        klar = klar.replacing(#/ ?\/ ?/#) { _ in "/" }.trimmingCharacters(in: .whitespaces).replacing(#/^ca\.? ?/#) { _ in "" }
+        // „1-1/2“ ist anderthalb, keine Spanne
+        klar = klar.replacing(#/^([0-9]+) ?- ?([0-9]+\/[0-9]+)$/#) { "\($0.1) \($0.2)" }
+        let teile = klar.replacing(#/ ?(?:–|—|bis) ?/#) { _ in "-" }.split(separator: "-", omittingEmptySubsequences: false).map { zahl(String($0)) }
+        guard (1...2).contains(teile.count), let erste = teile[0], let zweite = teile[teile.count - 1] else { return nil }
+        return (min(erste, zweite), teile.count == 2 ? original : nil)
+    }
+
+    /// Was in das Mengenfeld darf. Leer heißt: ohne Menge.
+    static func gueltig(_ text: String) -> Bool { text.allSatisfy(\.isWhitespace) || lesen(text) != nil }
+
+    private static func zahl(_ text: String) -> Double? {
+        let woerter = text.split(separator: " ")
+        if woerter.count == 2, woerter[0].wholeMatch(of: #/[0-9]+/#) != nil, let ganz = Double(woerter[0]), let rest = bruch(woerter[1]) { return gerundet(ganz + rest) }
+        guard woerter.count == 1 else { return nil }
+        if let bruch = bruch(woerter[0]) { return gerundet(bruch) }
+        if woerter[0].wholeMatch(of: #/[1-9][0-9]{0,2}(?:\.[0-9]{3})+(?:,[0-9]+)?/#) != nil {        // deutscher Tausenderpunkt
+            return gerundet(Double(woerter[0].replacing(".", with: "").replacing(",", with: ".")))
+        }
+        guard woerter[0].wholeMatch(of: #/[0-9]+(?:[.,][0-9]+)?/#) != nil else { return nil }
+        return gerundet(Double(woerter[0].replacing(",", with: ".")))
+    }
+
+    private static func bruch(_ text: Substring) -> Double? {
+        guard let treffer = text.wholeMatch(of: #/([0-9]+)\/([0-9]+)/#), let oben = Double(treffer.1), let unten = Double(treffer.2), unten > 0 else { return nil }
+        return oben / unten
+    }
+
+    private static func gerundet(_ zahl: Double?) -> Double? {
+        guard let zahl, zahl.isFinite else { return nil }
+        return (zahl * 10_000).rounded() / 10_000
+    }
 }
 
 struct Zutat: Codable, Equatable, Identifiable {
@@ -30,26 +76,46 @@ struct Zutat: Codable, Equatable, Identifiable {
         try c.encode(no_amount, forKey: .no_amount)
     }
 
+    /// Die Menge als Text. Eine Spanne wie „2-3“ steht in der Notiz und erscheint auch hier. Ungültiges ändert nichts, siehe Menge.gueltig.
     var mengeText: String {
-        get { no_amount ? "" : amount.formatted(.number.grouping(.never).precision(.fractionLength(0...4)).locale(Locale(identifier: "de_DE"))) }
+        get {
+            if let spanne { return notizTeile[spanne] }
+            return no_amount ? "" : amount.formatted(.number.grouping(.never).precision(.fractionLength(0...4)).locale(Locale(identifier: "de_DE")))
+        }
         set {
-            let text = newValue.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
-            if text.isEmpty {
-                amount = 0
-                no_amount = true
-            } else if let zahl = Double(text), zahl >= 0, zahl.isFinite {
-                amount = zahl
-                no_amount = false
-            }
+            guard newValue != mengeText, Menge.gueltig(newValue) else { return }
+            let gelesen = Menge.lesen(newValue)
+            var teile = notizTeile
+            if let spanne { teile.remove(at: spanne) }
+            if let neue = gelesen?.notiz { teile.insert(neue, at: 0) }
+            note = teile.filter { !$0.isEmpty }.joined(separator: ", ")
+            amount = gelesen?.betrag ?? 0
+            no_amount = gelesen == nil
         }
     }
+    /// Ob ein getippter Text schon genau diese Menge meint, etwa „1/2“ bei 0,5.
+    func entspricht(menge text: String) -> Bool {
+        var probe = self
+        probe.mengeText = text
+        return Menge.gueltig(text) && probe == self
+    }
+    private var notizTeile: [String] { note.components(separatedBy: ", ") }
+    private var spanne: Int? {
+        no_amount || is_header ? nil : notizTeile.firstIndex { Menge.lesen($0).map { $0.notiz != nil && $0.betrag == amount } ?? false }
+    }
+
+    // Mehrzahl wie in Tandoor: nur mit Menge, und nicht bei genau 1. Wer den Text ändert, gibt den Namen neu vor.
     var einheitText: String {
-        get { unit?.name ?? "" }
-        set { unit = newValue.isEmpty ? nil : Benannt(name: newValue) }
+        get { unit.map(angezeigt) ?? "" }
+        set { if newValue != einheitText { unit = newValue.isEmpty ? nil : Benannt(name: newValue) } }
     }
     var nameText: String {
-        get { food?.name ?? "" }
-        set { food = Benannt(name: newValue) }
+        get { food.map(angezeigt) ?? "" }
+        set { if newValue != nameText { food = Benannt(name: newValue) } }
+    }
+    private func angezeigt(_ was: Benannt) -> String {
+        guard !no_amount, amount != 1, let mehrzahl = was.plural_name, !mehrzahl.isEmpty else { return was.name }
+        return mehrzahl
     }
 
     /// Eine neue, noch leere Zutat, die die App anbietet.
@@ -132,6 +198,10 @@ struct Rezept: Codable, Equatable {
               steps[s].ingredients.indices.contains(i + richtung) else { return }
         steps[s].ingredients.swapAt(i, i + richtung)
         ordnen()
+    }
+
+    mutating func zutatEntfernen(_ id: UUID) {
+        for s in steps.indices { steps[s].ingredients.removeAll { $0.id == id } }
     }
 
     /// Legt alle Zutaten wieder in den ersten Schritt, Gruppen wie „Für den Teig“ bleiben zusammen.
@@ -218,13 +288,17 @@ struct Ergebnis: Codable, Equatable, Identifiable {
     var hints: [String]
     var tag_info: String
     var modell: String?                // welches Modell gelesen hat
+    var berichtigt: [String]?          // was die Engine selbst berichtigt hat, nur zur Kenntnis
+    var stellen: [Stelle]?             // unsichere Zahlen, noch unbeantwortet
+    var abgehakt: [String]?            // Hinweise, die der Nutzer geprüft hat
     var versand: Versand?              // gesetzt, sobald das Rezept in Tandoor ist. Die Engine kennt das Feld nicht.
 
-    enum CodingKeys: CodingKey { case recipe, photo, photo_source, hints, tag_info, modell }
+    enum CodingKeys: CodingKey { case recipe, photo, photo_source, hints, tag_info, modell, berichtigt, stellen, abgehakt }
 
-    /// Für den Export: leere Zutaten entfernen, Reihenfolge neu nummerieren.
+    /// Für den Export: leere Zutaten entfernen, Reihenfolge neu nummerieren, nichts mitgeben, was nur die App braucht.
     var bereinigt: Ergebnis {
         var neu = self
+        (neu.berichtigt, neu.stellen, neu.abgehakt) = (nil, nil, nil)
         for s in neu.recipe.steps.indices {
             neu.recipe.steps[s].ingredients.removeAll {
                 !$0.is_header && $0.nameText.trimmingCharacters(in: .whitespaces).isEmpty
@@ -240,13 +314,6 @@ struct Ergebnis: Codable, Equatable, Identifiable {
         neu.recipe.keywords.append(Benannt(name: wort))
         return neu
     }
-}
-
-struct Antwort: Codable {
-    var results: [Ergebnis]?
-    var vocabulary: [TagGruppe]?
-    var error: String?
-    var geladen: [String]?           // Modelle, die die Engine in LM Studio geladen hat
 }
 
 /// Ein Tandoor-Kochbuch. Ohne id ist es nur ein Name: Gibt es das Buch in Tandoor nicht, entsteht es beim Senden.

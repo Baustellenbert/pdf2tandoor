@@ -1,10 +1,14 @@
 """Tests für die Verbindung zu LM Studio, gegen einen nachgebauten Server."""
 import json
+import os
+import signal
 import sys
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from unittest import mock
 
 from PIL import Image
 
@@ -32,6 +36,8 @@ class Server(BaseHTTPRequestHandler):
         s = self.server
         daten = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         s.log.append((self.path, daten))
+        if self.path.endswith("/load"):
+            time.sleep(s.ladezeit)
         eintraege = {e["key"]: e for e in s.liste["models"]}
         if self.path.endswith("/load"):
             liste = eintraege[daten["model"]]["loaded_instances"]
@@ -56,6 +62,7 @@ def eintrag(key, geladen=(), sehen=True, maximal=131072, denken=None, typ="llm")
 class LMStudio(unittest.TestCase):
     def setUp(self):
         self.server = HTTPServer(("127.0.0.1", 0), Server)
+        self.server.ladezeit = 0
         self.server.log, self.server.wahl = [], {"finish_reason": "stop", "message": {"content": '{"x": 1}'}}
         self.host = f"http://127.0.0.1:{self.server.server_port}"
         threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
@@ -85,6 +92,26 @@ class LMStudio(unittest.TestCase):
         self.assertTrue(self.server.log[2][1]["messages"][0]["content"][1]["image_url"]["url"].startswith("data:image/jpeg;base64,"))
         m.aufraeumen(self.host)
         self.assertEqual(self.server.liste["models"][0]["loaded_instances"], [])
+
+    def test_meldet_sofort_was_geladen_ist(self):
+        self.modelle(eintrag("gemma"), eintrag("offen", [("offen", 20000)]))
+        stand = []
+        with mock.patch.object(m, "beim_laden", lambda: stand.append((list(m.GELADEN), self.pfade()))):
+            self.frage()
+            self.frage("offen")
+        self.assertEqual(stand, [(["gemma"], ["load"])])        # vor der ersten Frage und nur, was neu geladen ist
+
+    def test_abbruch_beim_laden(self):
+        """LM Studio lädt nach einem Abbruch weiter. Dann wüsste niemand, dass das Modell im Speicher liegt."""
+        self.modelle(eintrag("gemma"))
+        self.server.ladezeit = 0.5
+        vorher = signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+        self.addCleanup(signal.signal, signal.SIGTERM, vorher)
+        threading.Timer(0.2, os.kill, (os.getpid(), signal.SIGTERM)).start()
+        with self.assertRaises(SystemExit):
+            self.frage()
+        self.assertEqual(self.pfade(), ["load", "unload"])
+        self.assertEqual((self.server.liste["models"][0]["loaded_instances"], m.GELADEN), ([], []))
 
     def test_geladenes_mit_genug_kontext_wird_genutzt(self):
         self.modelle(eintrag("gemma", [("gemma", 4096), ("gemma:2", 32768)]))

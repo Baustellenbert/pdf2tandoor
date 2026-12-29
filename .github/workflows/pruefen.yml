@@ -53,10 +53,12 @@ jobs:
       - name: Swift-Tests
         working-directory: app
         run: |
-          xcrun swiftc -swift-version 5 -o "$RUNNER_TEMP/zutaten" Modelle.swift Versand.swift tests/zutaten/main.swift
+          xcrun swiftc -swift-version 5 -o "$RUNNER_TEMP/zutaten" Modelle.swift Stellen.swift Versand.swift tests/zutaten/main.swift
           "$RUNNER_TEMP/zutaten"
-          xcrun swiftc -swift-version 5 -o "$RUNNER_TEMP/versand" Modelle.swift Versand.swift Liste.swift LMStudio.swift Links.swift TandoorDaten.swift tests/versand/main.swift
+          xcrun swiftc -swift-version 5 -o "$RUNNER_TEMP/versand" Modelle.swift Stellen.swift Versand.swift Sendeplan.swift Liste.swift Warteschlange.swift Archiv.swift Werkzeug.swift LMStudio.swift Links.swift TandoorDaten.swift Anzeige.swift tests/versand/main.swift
           "$RUNNER_TEMP/versand"
+          xcrun swiftc -swift-version 5 -o "$RUNNER_TEMP/naehrwerte" TandoorDaten.swift tests/naehrwerte/main.swift
+          "$RUNNER_TEMP/naehrwerte"
       - name: App bauen
         run: BAU="$RUNNER_TEMP/bau" app/bauen.sh
       - name: Python-Tests mit den Paketen der App

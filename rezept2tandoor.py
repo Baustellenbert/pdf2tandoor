@@ -20,8 +20,10 @@ import traceback
 from pathlib import Path
 
 import ausgabe
+import auswertung
 import bilder
 import links
+import mehrzahl
 import modell
 import naehrwerte
 import ordnung
@@ -35,7 +37,7 @@ from vorlagen import IMAGE_TYPES
 def main():
     parser = argparse.ArgumentParser(description="Wandelt Rezepte aus PDFs, Bildern, Kochvideos und Webseiten in eine Importdatei für Tandoor um.")
     parser.add_argument("quellen", nargs="*", metavar="QUELLE",
-                        help="PDF, Bild (JPG, PNG, WebP, HEIC, TIFF) oder Link zu einem Reel, Short, TikTok oder einer Rezeptseite")
+                        help="PDF, Bild (JPG, PNG, WebP, HEIC, TIFF), Text (TXT) oder Link zu einem Reel, Short, TikTok oder einer Rezeptseite")
     parser.add_argument("--zusammen", action="store_true",
                         help="alle angegebenen Bilder gehören zusammen, z. B. Vorder- und Rückseite")
     parser.add_argument("-o", "--ausgabe", type=Path, default=Path("ausgabe"), help="Zielordner (Standard: ausgabe)")
@@ -64,6 +66,7 @@ def main():
     if args.modelle:
         return show_models(args.lmstudio)
     if args.bildsuche:
+        exit_on_sigterm()
         bilder.run_batch(args.modell, args.lmstudio, True, sys.stdin, sys.stdout, args.ausfuehrlich)
         return 0
     if args.tandoor:
@@ -97,7 +100,7 @@ def split_jobs(sources, together):
     return jobs + [pictures] * bool(pictures)
 
 
-def read(job, args, report=lambda text: None):
+def read(job, args, report):
     if isinstance(job, str):
         link = links.finden(job)
         if not link:
@@ -119,17 +122,31 @@ def base64_text(data):
     return base64.b64encode(data).decode() if data else None
 
 
+def exit_on_sigterm():
+    """Beendet die Mac-App die Engine, räumt sie noch auf: angefangene Downloads, Zwischendateien und ein halb geladenes Modell."""
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+
+
 def answer_app(work):
-    """Schnittstelle für die Mac-App: je Schritt eine JSON-Zeile {"fortschritt": …}, zuletzt eine mit dem Ergebnis oder einem Fehler."""
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))       # beim Abbrechen in der App noch aufräumen
+    """Schnittstelle für die Mac-App: je Schritt eine JSON-Zeile {"fortschritt": …}, zuletzt eine mit dem Ergebnis oder einem Fehler.
+    Hat die Engine ein Modell geladen, steht das sofort in einer eigenen Zeile {"geladen": […]}."""
+    def send(**line):
+        print(json.dumps(line), flush=True)
+
+    def report(text, share=None):
+        send(fortschritt=text, **({} if share is None else {"anteil": share}))
+    exit_on_sigterm()
+    modell.beim_laden = lambda: send(geladen=modell.GELADEN)
     try:
-        answer = work(lambda text: print(json.dumps({"fortschritt": text}), flush=True))
+        answer = work(report)
     except RezeptFehler as e:
-        answer = {"error": str(e)}
+        answer = {"error": str(e), **({"art": e.art} if e.art else {})}
+    except SystemExit:
+        answer = {"error": "Abgebrochen"}
     except Exception as e:      # die App soll auch unerwartete Fehler anzeigen
         traceback.print_exc()
         answer = {"error": f"Unerwarteter Fehler: {type(e).__name__}: {e}"}
-    print(json.dumps({**answer, "geladen": modell.GELADEN}), flush=True)
+    send(**answer, geladen=modell.GELADEN)
     return 1 if "error" in answer else 0
 
 
@@ -145,12 +162,30 @@ def one_recipe(tandoor, data, args, report):
 
 
 def add_nutrition(tandoor, data, args, report):
-    values, hints = naehrwerte.setzen(tandoor, data["id"], data["zutaten"], data["gewichte"], report)
+    values, hints = naehrwerte.setzen(tandoor, data["id"], data["zutaten"], data["gewichte"], data.get("umrechnungen", ()), report)
     return {"werte": values, "hinweise": hints}
 
 
+def set_plural(tandoor, data, args, report):
+    mehrzahl.mehrzahl_setzen(tandoor, data["art"], data["id"], data["name"], data["plural"])
+    return {"ok": True}
+
+
+def merge(tandoor, data, args, report):
+    return {"ok": True, "name": mehrzahl.zusammenfuehren(tandoor, data["art"], data["ziel"], data["weg"], data["ziel_name"], data["weg_name"], data["plural"])}
+
+
+def match_names(tandoor, data, args, report):
+    """Vor dem Senden: Rezepte, in denen Zutaten so heißen, wie Tandoor sie schon kennt."""
+    known = mehrzahl.vorhandene(tandoor)
+    for recipe in data["rezepte"]:
+        mehrzahl.angleichen(recipe, known)
+    return {"rezepte": data["rezepte"]}
+
+
 # Was die Mac-App über Rezepte erfragen kann, die schon in Tandoor sind
-TANDOOR = {"vorhandene": existing, "rezept": one_recipe, "setzen": add_nutrition,
+TANDOOR = {"vorhandene": existing, "rezept": one_recipe, "setzen": add_nutrition, "mehrzahl_setzen": set_plural, "zusammenfuehren": merge, "angleichen": match_names,
+           "namen": lambda tandoor, data, args, report: mehrzahl.namen(tandoor, auswertung.asker(args), report),
            "pruefung": lambda tandoor, data, args, report: ordnung.alle_pruefen(tandoor, report),
            "vorschlag": lambda tandoor, data, args, report: naehrwerte.vorschlagen(tandoor, data["id"], args, report)}
 
@@ -186,12 +221,17 @@ def show_models(host):
     return 0
 
 
+def print_progress(text, share=None):
+    """Bei einem Download zählt eine einzige Zeile hoch."""
+    print(f"\r  {text}", end="\n" if share is None or share >= 1 else "", flush=True)
+
+
 def run_in_terminal(jobs, args):
     results, failed = [], 0
     for job in jobs:
         print(f"\n--- {job if isinstance(job, str) else ' + '.join(p.name for p in job)} wird gelesen ...", flush=True)
         try:
-            found = read(job, args, lambda text: print(f"  {text}", flush=True))
+            found = read(job, args, print_progress)
         except RezeptFehler as e:
             failed += 1
             print(f"  Fehler: {e}", file=sys.stderr)
@@ -215,7 +255,10 @@ def search_missing(results, args):
     for result in (r for r in results if not r["photo"]):
         try:
             photo, info = bilder.web_image(result["recipe"]["name"], args.modell, args.lmstudio, True, state)
-        except (bilder.OhneNetz, bilder.QuelleFehler, modell.ModellFehler) as e:
+        except bilder.OhneNetz:
+            result["hints"].append("Bild im Netz nicht gesucht: keine Verbindung zu den Bildquellen")
+            continue
+        except (bilder.QuelleFehler, modell.ModellFehler) as e:
             result["hints"].append(f"Bild im Netz nicht gesucht: {e}")
             continue
         if photo:

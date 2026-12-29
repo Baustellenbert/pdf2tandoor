@@ -3,11 +3,12 @@ import base64
 import string
 
 import bilder
+import mehrzahl
 import modell
 import pruefen
 import tags
-from modell import RezeptFehler, ZuLang
-from vorlagen import IMAGE_TYPES, MIN_TEXT_CHARS, open_pdf, parse_pages, read_images, read_pdf, scanned_pages
+from modell import KeinRezept, RezeptFehler, ZuLang
+from vorlagen import IMAGE_TYPES, MIN_TEXT_CHARS, TEXT_TYPE, open_pdf, parse_pages, read_images, read_pdf, read_text, scanned_pages
 from zutaten import (add_missed, assign_steps, clean, clip, find_doubts, find_missed, fix_groups, is_printed_time, is_title, mentions,
                      normalize, parse_amount)
 
@@ -238,7 +239,7 @@ def ingredient_list(items):
 
 
 def add_tags(recipe, raw, source, single, complete, args):
-    """Trägt die Schlagwörter ein. Gibt eine Erklärung zu fehlenden Ernährungs-Tags und Hinweise zurück."""
+    """Trägt die Schlagwörter und zum Schluss die Mehrzahlen ein. Gibt eine Erklärung zu fehlenden Ernährungs-Tags und Hinweise zurück."""
     instructions = "\n".join(step["anweisung"] for step in raw["schritte"])
     own_text = "\n".join([raw["name"], raw["beschreibung"], *(i["zeile"] for i in raw["zutaten"]), instructions])
     # Bei mehreren Rezepten im Dokument beschreibt der übrige Text auch die anderen
@@ -265,6 +266,7 @@ def add_tags(recipe, raw, source, single, complete, args):
                                 "ingredients": [], "time": 0, "order": len(recipe["steps"]), "show_as_header": True,
                                 "show_ingredients_table": False})
     recipe["keywords"] = [{"name": name, "description": ""} for name in names]
+    mehrzahl.eintragen(recipe, asker(args))     # als Letztes, die Prüfungen davor vergleichen mit den gedruckten Namen
     return tags.hinweis(facts), hints
 
 
@@ -285,17 +287,20 @@ def can_see(args):
 
 
 def process(paths, args, melden=lambda text: None):
-    """Wertet ein PDF oder ein bzw. mehrere zusammengehörige Bilder aus. melden(Text) erfährt, was gerade geschieht.
+    """Wertet ein PDF, eine Textdatei oder ein bzw. mehrere zusammengehörige Bilder aus. melden(Text) erfährt, was gerade geschieht.
 
     Gibt pro Rezept {"recipe": Tandoor-Daten, "photo": JPEG oder None, "photo_source": None (ein Bild aus dem Netz
-    trägt hier seine Quelle), "hints": Hinweise, "tag_info": warum Ernährungs-Tags fehlen} zurück.
+    trägt hier seine Quelle), "hints": was der Nutzer prüfen soll, "berichtigt": was schon berichtigt ist, "stellen": Bildausschnitte
+    zu unsicheren Zahlen, "tag_info": warum Ernährungs-Tags fehlen} zurück.
     """
+    if paths[0].suffix.lower() == TEXT_TYPE:
+        return process_text([(1, read_text(paths[0]))], args, melden)
     pdf, found = None, []
     sees = can_see(args)
     ask = asker(args)
 
     def proofread(picture, boxes):
-        return pruefen.gegenlesen(picture, boxes, lambda p: base64.b64encode(bilder.encode_jpeg(p)).decode(), ask, found, RezeptFehler)
+        return pruefen.gegenlesen(picture, boxes, base64_jpeg, ask, found, RezeptFehler)
     melden("Text wird erkannt")
     if paths[0].suffix.lower() in IMAGE_TYPES:
         pages = list(range(1, len(paths) + 1))
@@ -314,6 +319,10 @@ def process(paths, args, melden=lambda text: None):
     return process_text(list(zip(pages, texts)), args, melden, photo=photo, look=look, found=found, scanned=pdf is None)
 
 
+def base64_jpeg(picture):
+    return base64.b64encode(bilder.encode_jpeg(picture)).decode()
+
+
 def asker(args):
     return lambda prompt, schema, pictures: ask_model(prompt, schema, args.modell, args.lmstudio, pictures)
 
@@ -323,15 +332,15 @@ def process_text(pages, args, melden=lambda text: None, *, photo=lambda raw, sin
     """Macht aus [(Seitennummer, Text)] fertige Rezepte, Rückgabe wie process().
 
     photo(Rezept, ob es das einzige ist) liefert das Foto des Gerichts, look(Rezept) die Seitenbilder zum Vergleichen,
-    found sind die beim Lesen berichtigten Wörter, scanned heißt: Der Text stammt von Fotos.
+    found sind die Funde vom Gegenlesen (pruefen.Fund), scanned heißt: Der Text stammt von Fotos.
     known sind Felder, die feststehen und die das Modell nicht ändern darf."""
     plain = "\n".join(text for _, text in pages)
     if len(plain) < MIN_TEXT_CHARS:
-        raise RezeptFehler("Kein lesbarer Text gefunden")
+        raise KeinRezept("Kein lesbarer Text gefunden. Bei einem Foto hilft oft ein neues: scharf, hell und gerade von oben.")
     melden("Rezept wird geordnet")
     raws, unread = read_document(pages, args.modell, args.lmstudio)
     if not raws:
-        raise RezeptFehler("Kein Rezept gefunden")
+        raise KeinRezept("Kein Rezept gefunden. Prüf, ob Zutaten und Zubereitung zu lesen sind und bei einem PDF die Seiten stimmen.")
     single = len(raws) == 1
     results, added_lines = [], []
     for raw in raws:
@@ -346,14 +355,17 @@ def process_text(pages, args, melden=lambda text: None, *, photo=lambda raw, sin
     for raw, added in zip(raws, added_lines):
         header_times = (raw["arbeitszeit_min"] > 0 or raw["wartezeit_min"] > 0) and is_printed_time(raw, plain)
         doubts = find_doubts(raw, plain)        # vorher, ergänzte Wörter stehen nicht im Original
-        checked = pruefen.pruefen(raw, plain if single else "", look(raw) if added else [], added, header_times, asker(args), mentions, RezeptFehler,
-                                  foto=scanned)
-        hints = doubts + pruefen.hinweise_zum_lesen(raw, found) + checked
-        kept = {i["zeile"] for i in raw["zutaten"]}
-        hints += [f"vom Modell übersehen und nachgetragen: „{line}“" for line in added if line in kept]
+        checked, dropped = pruefen.pruefen(raw, plain if single else "", look(raw) if added else [], added, header_times, asker(args), mentions,
+                                           RezeptFehler, foto=scanned)
+        misread, corrected, spots = pruefen.hinweise_zum_lesen(raw, found, base64_jpeg)
+        hints, corrected = doubts + misread + checked, corrected + dropped
+        amounts = {i["zeile"]: i["menge"].strip() for i in raw["zutaten"]}
+        for line in (line for line in added if line in amounts):        # ohne Menge könnte es auch etwas anderes als eine Zutat sein
+            (corrected if amounts[line] else hints).append(f"vom Modell übersehen und nachgetragen: „{line}“")
         picture = photo(raw, single)
         recipe = to_tandoor(raw)
         tag_info, tag_hints = add_tags(recipe, raw, plain, single, not missed, args)
-        results.append({"recipe": recipe, "photo": picture, "photo_source": None, "hints": hints + tag_hints, "tag_info": tag_info})
+        results.append({"recipe": recipe, "photo": picture, "photo_source": None, "hints": hints + tag_hints, "berichtigt": corrected,
+                        "stellen": spots, "tag_info": tag_info})
     results[-1]["hints"] += unread + [f"möglicherweise übersehene Zutat: „{line}“" for line in missed]
     return results

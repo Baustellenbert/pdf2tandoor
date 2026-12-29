@@ -12,7 +12,7 @@ import urllib.parse
 import urllib.request
 
 PROGRAMM = "Rezept2Tandoor"
-VERSION = "1.5"
+VERSION = "1.6"
 REPO = "https://github.com/Baustellenbert/pdf2tandoor"
 USER_AGENT = f"{PROGRAMM}/{VERSION} (+{REPO})"
 

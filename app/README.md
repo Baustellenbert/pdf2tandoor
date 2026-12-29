@@ -113,7 +113,7 @@ Fragt macOS nach einem Passwort, ist das dein Passwort für deinen Mac-Benutzer.
 
 1. Doppelklicke in „Programme“ auf **Rezept2Tandoor**.
 2. Beim Test kam keine Warnung. Zeigt macOS trotzdem einen Hinweis, dass die App nicht überprüft werden kann, öffne sie mit Rechtsklick → **Öffnen**.
-3. Wähle unten links in der App das Modell. Steht dort „LM Studio antwortet nicht“, klicke auf **LM Studio starten**.
+3. Wähle unten links in der App das Modell. Antwortet LM Studio nicht, steht dort der Knopf **LM Studio starten**, oder **LM Studio herunterladen**, falls es noch fehlt.
 4. Verbinde die App mit deinem Tandoor. Beim ersten Senden fragt sie nach Adresse und API-Token. Den Token legst du in Tandoor unter **Einstellungen → API → Neu** an, mit dem Scope `read write`. Tandoor zeigt ihn nur direkt nach dem Anlegen. Die App speichert ihn im Schlüsselbund von macOS.
 
 Wie du die App benutzt, steht im [README im Hauptordner](../README.md#benutzung).
@@ -167,21 +167,32 @@ Die App braucht die Schnittstelle, die es ab LM Studio 0.4 gibt. Aktualisiere LM
 **LM Studio meldet beim Laden zu wenig Speicher**
 Wähle ein kleineres Modell oder entlade in LM Studio andere Modelle.
 
+**Ein Rezept lässt sich nicht lesen, und der Grund ist unklar**
+Die App schreibt mit, was beim Lesen passiert. Die Datei öffnest du so:
+
+```bash
+open ~/Library/Logs/Rezept2Tandoor/engine.log
+```
+
+Token und Passwörter ersetzt die App darin durch „…“. Sieh die Datei trotzdem durch, bevor du sie weitergibst, es können Links und Dateinamen darin stehen.
+
 ## Grenzen
 
-**Geprüft** auf einem Mac mini (M4 Pro) mit macOS 27.3:
+**Geprüft** mit Version 1.6 auf einem Mac mini (M4 Pro) mit macOS 27.3:
 
 - Bau aus einem frischen Klon mit eigenem `BAU`. Die fertige App ist etwa 530 MB groß, weil sie ihr eigenes Python mitbringt.
 - Die Swift-Tests und die Python-Tests mit dem Python der App.
-- Lesen mit LM Studio und Gemma 4 12B: ein YouTube Short, ein TikTok, eine Rezeptseite und ein Instagram-Reel ohne Rezept. Short, TikTok und Rezeptseite auch mit Qwen 3.5 4B.
-- Die App startet und läuft.
+- Lesen mit LM Studio und Gemma 4 12B: ein eingefügter Rezepttext, ein unscharfes und schiefes Foto, ein YouTube Short und ein TikTok samt Download der Spracherkennung. Mit Version 1.5 auch eine Rezeptseite und ein Instagram-Reel ohne Rezept, Short, TikTok und Rezeptseite dazu mit Qwen 3.5 4B.
+- Das Ersetzen von Version 1.5 in „Programme“. Die App startet von dort und läuft.
+
+Zwei Fehler, die beim Rezepttext auffielen (eine Zutat im falschen Schritt, eine fehlende Backzeit), sind danach behoben. Das ist mit Gemmas echten Antworten getestet, die App selbst ist damit noch nicht neu gebaut.
 
 **Nicht geprüft:**
 
+- **Die Fenster von Version 1.6 von Hand.** Das betrifft vor allem Einfügen mit ⌘V, Fotos und Scans vom iPhone, Entfernen mit ⌘Z, das Beenden, die Einstellungen und das Archiv.
 - **Ein Instagram-Reel mit Rezept.** Das getestete wurde geladen und richtig als „kein Rezept“ erkannt.
 - **Die neuen Fenster von Hand**, also „Rezepte in Tandoor prüfen“, Dubletten und Neulesen in der App. Ihre Funktionen sind über die Engine an einem Tandoor 2.7.9 getestet, die Datenbank für Nährwerte war dabei nachgebaut.
 - **Intel-Macs.**
 - **Ältere macOS-Versionen.** Das Skript setzt das Mindestsystem auf macOS 14.0. Ob die App auf macOS 14 bis 26 läuft, ist nicht geprüft. Baue sie am besten auf dem Mac, auf dem sie laufen soll.
 - **Einen frischen Mac ohne Vorinstallation.** Der Testmac hatte die Command Line Tools und LM Studio schon.
-- **Der erste Start aus „Programme“.** Ich habe die App aus dem Bauordner gestartet, nicht nach dem Verschieben.
 - **Die Schlüsselbund-Abfrage nach einem Update.** Ich habe sie nicht gesehen.

@@ -24,11 +24,10 @@ struct ZugangAnsicht: View {
                     Link("API-Einstellungen in Tandoor öffnen", destination: URL(string: adresse.absoluteString + "/settings/api")!)
                 }
                 if let adresse, Zugang(adresse: adresse, token: "").unverschluesseltNachAussen {
-                    Label("Diese Adresse ist unverschlüsselt. Token und Rezepte sind unterwegs lesbar. Nimm besser https.", systemImage: "lock.open")
-                        .foregroundStyle(.orange)
+                    HinweisText("Diese Adresse ist unverschlüsselt. Token und Rezepte sind unterwegs lesbar. Nimm besser https.", symbol: "lock.open.fill")
                 }
                 if let fehler {
-                    Label(fehler, systemImage: "xmark.octagon.fill").foregroundStyle(.red).textSelection(.enabled)
+                    HinweisText(fehler, art: .fehler).textSelection(.enabled)
                 }
             }
             .font(.callout)
@@ -42,7 +41,7 @@ struct ZugangAnsicht: View {
                     }
                 }
                 Spacer()
-                if prueft { ProgressView().controlSize(.small) }
+                if prueft { ProgressView().controlSize(.small).accessibilityLabel("Die Verbindung wird geprüft") }
                 Button("Abbrechen") { schliessen() }.keyboardShortcut(.cancelAction)
                 Button("Verbinden") { verbinden() }
                     .keyboardShortcut(.defaultAction)

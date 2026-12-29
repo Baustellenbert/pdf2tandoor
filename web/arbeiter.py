@@ -1,4 +1,5 @@
 """Liest die Aufträge der Reihe nach im Hintergrund. Ist LM Studio nicht erreichbar, warten sie, bis der Rechner wieder läuft."""
+import base64
 import sys
 import threading
 import traceback
@@ -87,6 +88,9 @@ class Arbeiter(threading.Thread):
             if foto:
                 self.speicher.bild(kennung, eintrag["id"]).write_bytes(foto)
                 eintrag["bild"] = 1
+            for nummer, stelle in enumerate(eintrag.get("stellen", ())):      # als Dateien, in der Datenbank bremsten sie jede Abfrage der Liste
+                self.speicher.ausschnitt(kennung, eintrag["id"], nummer).write_bytes(base64.b64decode(stelle.pop("bild")))
+                stelle["nummer"] = nummer
             rezepte.append(eintrag)
         self.speicher.setzen(kennung, stand="fertig", meldung="", rezepte=rezepte)
         namen = ", ".join(r["recipe"]["name"] for r in rezepte)
@@ -120,7 +124,7 @@ class Arbeiter(threading.Thread):
     def lesen(self, auftrag):
         kennung, ordner = auftrag["id"], self.speicher.pfad(auftrag["id"])
 
-        def melden(text):
+        def melden(text, anteil=None):      # wie viele MB geladen sind, steht auch im Text
             self.speicher.setzen(kennung, meldung=text)
 
         name = auftrag["optionen"].get("modell") or self.modell()

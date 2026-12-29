@@ -65,11 +65,26 @@ class _LMStudio(_Basis):
 FDC = {"olive": (3, "Oil, olive"), "pasta": (4, "Pasta, dry")}
 
 
-def zutat(nummer, food, name, menge, einheit=None, werte=(), umrechnungen=(), **felder):
-    """Eine Zutat, wie Tandoor sie in einem Rezept ausgibt. werte: Nummern der eingetragenen Nährwertarten."""
-    return {"id": nummer, "amount": menge, "no_amount": False, "is_header": False, "note": "", "unit": einheit and {"id": len(einheit), "name": einheit},
-            "food": {"id": food, "name": name, "properties_food_unit": None, "properties": [{"property_amount": 1, "property_type": {"id": w}} for w in werte]},
-            "conversions": [{"unit": u, "amount": 1} for u in (einheit, *umrechnungen)], **felder}
+GRAMM = {"id": 1, "name": "g", "plural_name": "g", "base_unit": "g"}
+PREIS = {"id": 90, "name": "Preis", "unit": "€", "fdc_id": None}
+
+
+def tandoor_einheit(name):
+    return {"id": 1000 + sum(map(ord, name)), "name": name, "plural_name": name, "base_unit": None}
+
+
+def lebensmittel(nummer, name, plural=None, preis=None, je=(100, GRAMM), werte=()):
+    """werte: Nummern der eingetragenen Nährwertarten. je ist die Bezugsmenge für sie und den Preis."""
+    eigenschaften = [{"id": 10 * nummer + w, "property_amount": 1, "property_type": {"id": w, "name": f"Art {w}", "unit": "g"}} for w in werte]
+    eigenschaften += [{"id": 10 * nummer, "property_amount": preis, "property_type": PREIS}] if preis is not None else []
+    return {"id": nummer, "name": name, "plural_name": plural, "recipe": None, "properties": eigenschaften,
+            "properties_food_amount": je[0], "properties_food_unit": je[1] if eigenschaften else None}
+
+
+def zutat(nummer, food, name, menge, einheit=None, werte=(), umrechnungen=(), preis=None, je=(100, GRAMM), **felder):
+    """Eine Zutat, wie Tandoor sie in einem Rezept ausgibt."""
+    return {"id": nummer, "amount": menge, "no_amount": False, "is_header": False, "note": "", "unit": einheit and tandoor_einheit(einheit),
+            "food": lebensmittel(food, name, preis=preis, je=je, werte=werte), "conversions": [{"unit": u, "amount": 1} for u in (einheit, *umrechnungen)], **felder}
 
 
 def tandoor_rezept(nummer, name, zutaten=(), **felder):
@@ -78,15 +93,28 @@ def tandoor_rezept(nummer, name, zutaten=(), **felder):
 
 
 class _Tandoor(_Basis):
+    def liste(self, pfad):
+        s = self.server
+        return {"/api/property-type/": s.arten, "/api/unit/": s.einheiten, "/api/food/": s.foods, "/api/unit-conversion/": s.umrechnungen}.get(pfad)
+
+    def eintrag(self):
+        """Ein Lebensmittel, eine Einheit oder eine Umrechnung nach seiner Adresse. Lebensmittel stecken auch in den Rezepten."""
+        _, _, art, nummer, *_ = self.path.split("/")
+        in_rezepten = [z["food"] for r in self.server.rezepte.values() for s in r.get("steps", ()) for z in s["ingredients"] if z["food"]] if art == "food" else []
+        return next((e for e in [*(self.liste(f"/api/{art}/") or []), *in_rezepten] if str(e.get("id")) == nummer), None)
+
     def do_GET(self):
         s = self.server
         if self.headers.get("Authorization") != "Bearer token":
             return self.antworten(401, {})
         ort = urllib.parse.urlsplit(self.path)
-        if ort.path in ("/api/property-type/", "/api/unit/"):
-            return self.antworten(200, {"next": None, "results": s.arten if "property" in ort.path else s.einheiten})
+        if self.liste(ort.path) is not None:
+            return self.antworten(200, {"next": None, "results": self.liste(ort.path)})
+        if ort.path.startswith(("/api/food/", "/api/unit/")):
+            return self.antworten(200 if self.eintrag() else 404, self.eintrag() or {})
         if ort.path == "/api/fdc-search/":
-            if s.fdc_grenze:
+            s.fdc_suchen += 1
+            if s.fdc_suchen > s.fdc_grenze:
                 return self.antworten(429, {})
             suche = urllib.parse.parse_qs(ort.query)["query"][0]
             return self.antworten(200, {"foods": [{"fdcId": i, "description": text} for wort, (i, text) in FDC.items() if wort in suche]})
@@ -131,11 +159,13 @@ class _Tandoor(_Basis):
             return self.antworten(200, {"import_id": s.importe})
         werte = json.loads(daten)
         if self.path in ("/api/property-type/", "/api/unit/"):
-            liste = s.arten if "property" in self.path else s.einheiten
+            liste = self.liste(self.path)
             liste.append({"id": 100 + len(liste), "base_unit": None, "fdc_id": None, **werte})
             return self.antworten(201, liste[-1])
         if self.path.endswith("/fdc/") or self.path == "/api/unit-conversion/":
             s.geschrieben.append((self.path, werte))
+            if self.path.endswith("/fdc/"):     # wie in Tandoor: Die Bezugsmenge ändert sich, ein Preis bleibt stehen
+                self.eintrag().update(properties_food_amount=100, properties_food_unit=GRAMM)
             return self.antworten(200, {})
         if self.path == "/api/recipe-book/":
             nummer = len(s.buecher) + 1
@@ -146,7 +176,18 @@ class _Tandoor(_Basis):
 
 
     def do_PATCH(self):
-        self.server.geschrieben.append((self.path, json.loads(self.inhalt())))
+        werte = json.loads(self.inhalt())
+        self.server.geschrieben.append((self.path, werte))
+        if eintrag := self.eintrag():
+            eintrag.update(werte)
+            if bezug := werte.get("properties_food_unit"):
+                eintrag["properties_food_unit"] = next(e for e in self.server.einheiten if e["id"] == bezug["id"])
+        self.antworten(200, {})
+
+    def do_PUT(self):
+        """Zusammenführen: /api/food/9/merge/3/"""
+        self.server.geschrieben.append((self.path, None))
+        self.liste("/".join(self.path.split("/")[:3]) + "/").remove(self.eintrag())
         self.antworten(200, {})
 
 
@@ -165,7 +206,7 @@ def lmstudio():
 
 def tandoor():
     return _starten(_Tandoor, rezepte={}, buecher={}, eintraege=[], protokoll="", importe=0, naechste=0, grenze=10**9,
-                    arten=[], einheiten=[{"id": 1, "name": "g", "base_unit": "g"}], geschrieben=[], fdc_grenze=False)
+                    arten=[], einheiten=[dict(GRAMM)], foods=[], umrechnungen=[], geschrieben=[], fdc_grenze=100, fdc_suchen=0)
 
 
 def video(pfad, bilder, ton=True, sekunden=2):

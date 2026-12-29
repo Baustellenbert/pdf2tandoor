@@ -68,17 +68,17 @@ enum LMStudio {
         return try lesen(daten)
     }
 
-    /// Nimmt Modelle aus dem Speicher und wartet höchstens zwei Sekunden darauf, weil die App dabei gerade beendet wird.
-    static func entladen(_ instanzen: Set<String>, _ adresse: URL) {
-        let gruppe = DispatchGroup()
-        for instanz in instanzen {
-            var anfrage = URLRequest(url: URL(string: adresse.absoluteString + "/api/v1/models/unload")!)
-            anfrage.httpMethod = "POST"
-            anfrage.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            anfrage.httpBody = try? JSONSerialization.data(withJSONObject: ["instance_id": instanz])
-            gruppe.enter()
-            URLSession.shared.dataTask(with: anfrage) { _, _, _ in gruppe.leave() }.resume()
+    /// Nimmt Modelle aus dem Speicher. Antwortet LM Studio nicht, geht es nach der Frist trotzdem weiter.
+    static func entladen(_ instanzen: Set<String>, _ adresse: URL, frist: TimeInterval = 10) async {
+        await withTaskGroup(of: Void.self) { gruppe in
+            for instanz in instanzen {
+                var anfrage = URLRequest(url: URL(string: adresse.absoluteString + "/api/v1/models/unload")!)
+                anfrage.httpMethod = "POST"
+                anfrage.timeoutInterval = frist
+                anfrage.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                anfrage.httpBody = try? JSONSerialization.data(withJSONObject: ["instance_id": instanz])
+                gruppe.addTask { [anfrage] in _ = try? await URLSession.shared.data(for: anfrage) }
+            }
         }
-        _ = gruppe.wait(timeout: .now() + 2)
     }
 }

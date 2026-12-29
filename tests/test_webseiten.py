@@ -10,7 +10,7 @@ import netz  # noqa: E402
 import videos  # noqa: E402
 import webseiten  # noqa: E402
 import zutaten  # noqa: E402
-from modell import RezeptFehler  # noqa: E402
+from modell import KeinInternet, KeinRezept, RezeptFehler  # noqa: E402
 
 REZEPT = {"@context": "https://schema.org", "@type": "Recipe", "name": "Himbeer-Dessert", "description": "Schnell gemacht.", "recipeYield": "4 Portionen",
           "prepTime": "PT20M", "cookTime": "PT15M", "totalTime": "PT35M", "recipeIngredient": ["200 g Kekse", "300 g  Himbeeren"],
@@ -44,12 +44,18 @@ class Lesen(unittest.TestCase):
 
     def test_seite_ohne_rezept(self):
         for inhalt in (b"<html><body>Impressum</body></html>", b"", seite({**REZEPT, "recipeIngredient": []})):
-            with self.subTest(inhalt[:20]), self.assertRaisesRegex(RezeptFehler, "rezepte.example"):
+            with self.subTest(inhalt[:20]), self.assertRaisesRegex(KeinRezept, "rezepte.example"):
                 self.lesen(inhalt)
 
     def test_seite_weg(self):
         with mock.patch.object(netz, "fetch", side_effect=netz.QuelleFehler("404", 404)), self.assertRaisesRegex(RezeptFehler, "nicht laden"):
             webseiten.lesen("https://www.rezepte.example/x")
+
+    def test_ohne_internet(self):
+        ohne = netz.socket.gaierror(8, "nodename nor servname provided, or not known")
+        with mock.patch.object(netz.socket, "getaddrinfo", side_effect=ohne), self.assertRaises(KeinInternet) as fehler:
+            webseiten.lesen("https://www.rezepte.example/x")
+        self.assertNotIn("nodename", str(fehler.exception))
 
     def test_nicht_ins_eigene_netz(self):
         with mock.patch.object(netz.socket, "getaddrinfo", return_value=[(0, 0, 0, "", ("192.168.1.5", 443))]), self.assertRaises(RezeptFehler):

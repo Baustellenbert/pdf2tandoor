@@ -77,19 +77,25 @@ struct Zugang: Equatable {
 }
 
 /// Spricht mit Tandoors Schnittstelle. Das ZIP geht an denselben Import wie beim Hochladen im Browser.
-final class Tandoor: NSObject, URLSessionTaskDelegate {
+final class Tandoor {
+    // Weiterleitungen nicht folgen: Der Token soll nur an die eingetragene Adresse gehen.
+    // Eigenes Objekt, weil eine URLSession ihren Delegate festhält und sich Tandoor sonst nie schließen ließe
+    private final class OhneWeiterleitung: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest) async -> URLRequest? { nil }
+    }
+
     private let zugang: Zugang
-    private lazy var sitzung: URLSession = {
+    private let sitzung: URLSession
+
+    init(_ zugang: Zugang) {
+        self.zugang = zugang
         let einstellung = URLSessionConfiguration.ephemeral
         einstellung.timeoutIntervalForRequest = 60
-        return URLSession(configuration: einstellung, delegate: self, delegateQueue: nil)
-    }()
+        sitzung = URLSession(configuration: einstellung, delegate: OhneWeiterleitung(), delegateQueue: nil)
+    }
 
-    init(_ zugang: Zugang) { self.zugang = zugang }
-
-    // Weiterleitungen nicht folgen: Der Token soll nur an die eingetragene Adresse gehen
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest) async -> URLRequest? { nil }
+    deinit { sitzung.finishTasksAndInvalidate() }
 
     /// Prüft Adresse und Token, ohne in Tandoor etwas anzulegen.
     func pruefen() async throws {

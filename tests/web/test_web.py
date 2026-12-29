@@ -2,6 +2,7 @@
 
 Aufruf im Projektordner: python -m unittest discover tests/web
 """
+import base64
 import copy
 import io
 import json
@@ -210,6 +211,17 @@ class Liste(Grundlage):
         rezept["steps"] = []
         self.assertEqual(self.netz.put(pfad, json={"recipe": rezept}).status_code, 422)
 
+    def test_beantwortete_hinweise(self):
+        """Ist eine unsichere Zahl beantwortet, verschwinden Hinweis und Ausschnitt. Der Rest bleibt."""
+        pfad = self.rezept_anlegen()
+        _, _, _, auftrag, kennung = pfad.split("/")
+        stellen = [{"hinweis": h, "alt": "1", "neu": "7", "zeile": "1 EL Öl", "nummer": 0} for h in ("A", "B")]
+        self.app.state.speicher.rezept_aendern(auftrag, kennung, hints=["A", "B", "C"], berichtigt=["D"], stellen=stellen)
+        rezept = self.netz.get(pfad).json()["recipe"]
+        self.assertEqual(self.netz.put(pfad, json={"recipe": rezept, "erledigt": ["A"]}).status_code, 200)
+        neu = self.netz.get(pfad).json()
+        self.assertEqual((neu["hints"], neu["berichtigt"], neu["stellen"]), (["B", "C"], ["D"], stellen[1:]))
+
     def test_bild(self):
         pfad = self.rezept_anlegen()
         self.assertEqual(self.netz.get(pfad + "/bild").status_code, 404)
@@ -283,6 +295,37 @@ class Senden(Grundlage):
         self.assertEqual(t.protokoll_lesen("2 importiert", ["A", "B"])[0], [(0, "A", True), (0, "B", True)])
         self.assertIn("ERROR x", t.protokoll_lesen("1 - A\nERROR x\n1 importiert", ["A", "B"])[1])
 
+    def test_protokoll_mit_gleichen_namen(self):
+        """So schreibt es Tandoor 2.7.9. Von gleichen Namen im Paket legt es den ersten an, wenn es ihn noch nicht gab."""
+        text = ("4 - A \n5 - Doppelt \n6 - Doppelt \n7 - Kartoffelsuppe \n8 - Suppe, klar \n9 - Suppe, klar \n10 - Suppe \n\n"
+                "The following recipes were ignored because they already existed: Doppelt, Kartoffelsuppe, Suppe, klar\n\nImported 4 recipes.\n")
+        namen = ["A", "Doppelt", "Doppelt", "Kartoffelsuppe", "Suppe, klar", "Suppe, klar", "Suppe"]
+        self.assertEqual([neu for _, _, neu in t.protokoll_lesen(text, namen)[0]], [True, True, False, False, True, False, True])
+        self.assertEqual([neu for *_, neu in t.protokoll_lesen("1 - A\n2 - A\nSchon da: A, A\n0 neu", ["A", "A"])[0]], [False, False])
+
+    def test_zwei_gleichnamige_rezepte(self):
+        for _ in range(2):
+            self.rezept_anlegen("Suppe", kochbuch="Omas")
+        antwort = self.netz.post("/api/senden", json={}).json()
+        self.assertEqual(antwort, {"neu": 1, "vorhanden": ["Suppe"], "fehler": []})
+
+    def test_mehrzahl_kommt_an(self):
+        """Kennt Tandoor nur „Zwiebeln“, bleibt es dabei, sonst entstünde dort eine zweite Zutat."""
+        pfad = self.rezept_anlegen("Salat")
+        rezept = self.netz.get(pfad).json()["recipe"]
+        rezept["steps"][0]["ingredients"] = [{"food": {"name": n, "plural_name": m}, "unit": {"name": "Dose", "plural_name": "Dosen"}, "amount": 2, "note": "", "is_header": False,
+                                              "no_amount": False} for n, m in (("Zwiebel", "Zwiebeln"), ("Gurke", "Gurken"))]
+        self.assertEqual(self.netz.put(pfad, json={"recipe": rezept}).status_code, 200)
+        gespeichert = self.netz.get(pfad).json()["recipe"]["steps"][0]["ingredients"]
+        self.assertEqual([(z["food"]["name"], z["food"]["plural_name"], z["unit"]["plural_name"]) for z in gespeichert], [("Zwiebel", "Zwiebeln", "Dosen"), ("Gurke", "Gurken", "Dosen")])
+        self.tandoor.foods.append(nachbau.lebensmittel(1, "Zwiebeln"))
+        self.assertEqual(self.netz.post("/api/senden", json={}).json()["neu"], 1)
+        zutaten = next(iter(self.tandoor.rezepte.values()))["steps"][0]["ingredients"]
+        self.assertEqual([(z["food"]["name"], z["food"]["plural_name"]) for z in zutaten], [("Zwiebeln", None), ("Gurke", "Gurken")])
+        self.assertEqual(self.netz.get(pfad).json()["recipe"]["steps"][0]["ingredients"][0]["food"]["name"], "Zwiebel")
+        rezept["steps"][0]["ingredients"][0]["food"]["plural_name"] = "x" * 129
+        self.assertEqual(self.netz.put(pfad, json={"recipe": rezept}).status_code, 422)
+
     def test_pakete(self):
         self.assertEqual([len(p) for p in t.pakete([0] * 23)], [10, 10, 3])
         self.assertEqual(t.pakete([6_000_000, 6_000_000, 1]), [[0], [1, 2]])
@@ -302,6 +345,22 @@ class Lesen(Grundlage):
         gelesen = next(f for f in self.lm.fragen if "Inhalt des Dokuments" in f)
         self.assertIn("250 g Nudeln", gelesen)
         self.assertIn("3 EL Olivenöl", gelesen)
+        rezept = self.netz.get(f"/api/rezepte/{auftrag['id']}/{auftrag['rezepte'][0]['id']}").json()
+        self.assertEqual((rezept["berichtigt"], rezept["stellen"]), ([], []))
+
+    def test_ausschnitte_liegen_neben_der_datenbank(self):
+        stelle = {"hinweis": "Zahl bitte prüfen", "alt": "125", "neu": "175", "zeile": "125 g Mehl", "bild": base64.b64encode(jpeg("125 g Mehl")).decode()}
+        ergebnis = {"recipe": {"name": "Kuchen", "steps": []}, "photo": None, "photo_source": None, "hints": [stelle["hinweis"]], "berichtigt": [],
+                    "stellen": [stelle], "tag_info": "", "modell": "gemma"}
+        with mock.patch("quellen.auswerten", return_value=[ergebnis]):
+            self.netz.post("/api/dateien", files={"dateien": ("seite.jpg", jpeg("x"))})
+            auftrag, = self.warten()
+        pfad = f"/api/rezepte/{auftrag['id']}/{auftrag['rezepte'][0]['id']}"
+        self.assertEqual(self.netz.get(pfad).json()["stellen"], [{"hinweis": "Zahl bitte prüfen", "alt": "125", "neu": "175", "zeile": "125 g Mehl", "nummer": 0}])
+        self.assertEqual(self.netz.get(pfad + "/ausschnitt/0").content, jpeg("125 g Mehl"))
+        self.assertEqual(self.netz.get(pfad + "/ausschnitt/1").status_code, 404)
+        self.netz.cookies.clear()
+        self.assertEqual(self.netz.get(pfad + "/ausschnitt/0").status_code, 401)
 
     def test_video_wird_gelesen(self):
         """Ein echtes Video mit Ton und eingeblendetem Text. Nachgebaut sind Plattform, Whisper und Modell."""

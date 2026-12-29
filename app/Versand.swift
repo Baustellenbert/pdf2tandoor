@@ -37,6 +37,10 @@ extension Ergebnis {
         return !versand.neu && versand.name != tandoorName
     }
 
+    var inTandoor: Bool { versand?.neu == true }
+    /// Tandoor hat es nicht angelegt, weil es dort schon ein Rezept mit diesem Namen gibt.
+    var uebersprungen: Bool { versand != nil && !inTandoor && !mussGesendetWerden }
+
     func mussEinsortiertWerden(in buch: Kochbuch?) -> Bool {
         guard let buch, let versand else { return false }
         return versand.buch != buch
@@ -45,7 +49,12 @@ extension Ergebnis {
 
 struct Importergebnis: Equatable {
     /// Ein Rezept aus dem Importprotokoll. Übersprungene stehen dort auch, ihre id gibt es danach aber nicht mehr.
-    struct Eintrag: Equatable, Decodable { var id: Int; var name: String }
+    struct Eintrag: Equatable, Decodable {
+        var id: Int
+        var name: String
+        var neu = true
+        enum CodingKeys: CodingKey { case id, name }
+    }
 
     var neu = 0
     var vorhanden: [String] = []
@@ -70,22 +79,39 @@ struct Importergebnis: Equatable {
     static func auswerten(_ text: String, namen: [String]) -> Importergebnis {
         let zeilen = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let neu = zeilen.last?.firstMatch(of: #/\d+/#).flatMap { Int($0.output) } ?? 0
-        var vorhanden: [String] = []
-        if neu < namen.count, let zeile = zeilen.dropLast().last, !zeile.hasPrefix("---"), zeile.firstMatch(of: #/^\d+ - /#) == nil {
-            // "…: Suppe, Rote Suppe". Nur ganze Namen zählen, sonst gälte "Suppe" wegen "Rote Suppe" als übersprungen
-            let liste = zeile.range(of: ": ").map { ", \(zeile[$0.upperBound...]), " }
-            vorhanden = namen.filter { liste?.contains(", \($0), ") ?? zeile.contains($0) }
-        }
-        var fehler: String?
-        if let anfang = zeilen.firstIndex(where: { $0.hasPrefix("ERROR") }) {
-            fehler = zeilen[anfang...].dropLast(vorhanden.isEmpty ? 1 : 2).filter { !$0.hasPrefix("---") }.prefix(4).joined(separator: "\n")
-        }
-        let protokoll = zeilen.compactMap { zeile in
+        var protokoll = zeilen.compactMap { zeile in
             zeile.firstMatch(of: #/^(\d+) - (.+)$/#).flatMap { treffer in
                 Int(treffer.1).map { Eintrag(id: $0, name: String(treffer.2)) }
             }
         }
+        if neu < namen.count, let zeile = zeilen.dropLast().last, !zeile.hasPrefix("---"), zeile.firstMatch(of: #/^\d+ - /#) == nil {
+            var uebersprungen = uebersprungene(zeile, protokoll.map(\.name))
+            // Von gleichen Namen im Paket legt Tandoor höchstens den ersten an, übersprungen sind immer die letzten
+            for i in protokoll.indices.reversed() where uebersprungen[protokoll[i].name, default: 0] > 0 {
+                uebersprungen[protokoll[i].name]! -= 1
+                protokoll[i].neu = false
+            }
+        }
+        let vorhanden = protokoll.filter { !$0.neu }.map(\.name)
+        var fehler: String?
+        if let anfang = zeilen.firstIndex(where: { $0.hasPrefix("ERROR") }) {
+            fehler = zeilen[anfang...].dropLast(vorhanden.isEmpty ? 1 : 2).filter { !$0.hasPrefix("---") }.prefix(4).joined(separator: "\n")
+        }
         return Importergebnis(neu: neu, vorhanden: vorhanden, fehler: fehler, protokoll: protokoll)
+    }
+
+    /// Zählt die Namen in "…: Suppe, Rote Suppe, Suppe", jeden höchstens so oft, wie er im Paket war. Nur ganze Namen zählen, sonst gälte
+    /// "Suppe" wegen "Rote Suppe" als übersprungen. Die längsten zuerst, weil ein Name auch Kommas enthalten kann.
+    /// Gleiche Regel wie in tandoor.py.
+    private static func uebersprungene(_ zeile: String, _ namen: [String]) -> [String: Int] {
+        let anfang = zeile.range(of: ": ")
+        var rest = anfang.map { ", \(zeile[$0.upperBound...]), " } ?? zeile, gefunden: [String: Int] = [:]
+        for name in namen.sorted(by: { $0.count > $1.count }) {      // jeder Eintrag sucht seinen eigenen Fund
+            guard let fund = rest.range(of: anfang == nil ? name : ", \(name), ") else { continue }
+            rest.replaceSubrange(fund, with: anfang == nil ? "\0" : ", \0, ")
+            gefunden[name, default: 0] += 1
+        }
+        return gefunden
     }
 
     /// Ordnet das Protokoll den gesendeten Rezepten zu. Was nicht darin steht, ist nicht angekommen.
@@ -97,9 +123,22 @@ struct Importergebnis: Equatable {
         for rezept in rezepte {
             guard let i = rest.firstIndex(where: { $0.name == rezept.tandoorName }) else { continue }
             let eintrag = rest.remove(at: i)
-            ergebnis[rezept.id] = Versand(id: eintrag.id, name: eintrag.name, neu: !vorhanden.contains(eintrag.name))
+            ergebnis[rezept.id] = Versand(id: eintrag.id, name: eintrag.name, neu: eintrag.neu)
         }
         return ergebnis
+    }
+}
+
+extension [Ergebnis] {
+    /// Dieselben Ergebnisse mit den angeglichenen Rezepten. Die Namen bleiben, über sie läuft die Zuordnung zum Importprotokoll.
+    func mit(_ rezepte: [Rezept]) -> [Ergebnis]? {
+        guard rezepte.count == count else { return nil }
+        return zip(self, rezepte).map { ergebnis, rezept in
+            var neu = ergebnis
+            neu.recipe = rezept
+            neu.recipe.name = ergebnis.recipe.name
+            return neu
+        }
     }
 }
 
@@ -112,7 +151,6 @@ struct Einsortiert: Equatable {
     var drin: Set<String> = []      // Namen der Rezepte, die jetzt im Buch stehen
     var offen: [String] = []
     var fehler: String?
-    var geklappt: Bool { offen.isEmpty && fehler == nil }
 }
 
 /// Teilt Rezepte auf mehrere kleine Importe auf. So lehnt kein Webserver die Datei als zu groß ab, und bricht

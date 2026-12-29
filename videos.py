@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -23,9 +24,9 @@ import modell
 import pruefen
 import webseiten
 from auswertung import INGREDIENT_RULES, SCHEMA, add_tags, ask_model, asker, can_see, to_tandoor
-from modell import RezeptFehler
+from modell import AnmeldungNoetig, KeinInternet, KeinRezept, RezeptFehler
 from vorlagen import group_rows, recognize
-from zutaten import AMOUNT, clean, clip, find_missed, is_part, is_printed_time, mentions, normalize, parse_amount, stem, stems
+from zutaten import AMOUNT, NUMBER_WORDS, clean, clip, find_missed, is_part, is_printed_time, mentions, normalize, parse_amount, stem, stems
 
 MAX_MINUTEN = 20
 MAX_MEGABYTE = 300
@@ -124,21 +125,23 @@ def laden(link, ordner, args):
     if not angaben.exists():
         if "does not pass filter" in lauf.stdout + lauf.stderr:
             raise RezeptFehler(f"Das Video ist länger als {args.max_minuten} Minuten oder läuft gerade live")
-        raise RezeptFehler(ladefehler(lauf.stderr))
+        raise ladefehler(lauf.stderr)
     dateien = [p for p in sorted(ordner.glob("video.*")) if p.suffix not in (".part", ".ytdl")]
     return json.loads(angaben.read_text(encoding="utf-8")), dateien, next(iter(ordner.glob("vorschau.*")), None)
 
 
 def ladefehler(ausgabe):
-    """Macht aus der Meldung von yt-dlp einen verständlichen Satz."""
+    """Macht aus der Meldung von yt-dlp einen Fehler mit einem verständlichen Satz."""
     zeilen = [z for z in ausgabe.splitlines() if z.startswith("ERROR")]
     text = re.sub(r"^ERROR:\s*(?:\[[^\]]*\]\s*)?", "", zeilen[-1]) if zeilen else "unbekannter Fehler"
+    if re.search(r"caused by (Transport|Proxy)Error", text):
+        return KeinInternet("Keine Verbindung zur Plattform. Prüf, ob du im Internet bist, und versuch es dann noch einmal.")
     if re.search(r"(?i)log.?in|cookies|rate.?limit|empty media response|not a bot|sign in", text):
-        return ("Die Plattform zeigt das Video nur angemeldeten Nutzern oder bremst gerade. "
-                "Versuch es später noch einmal oder gib der App deine Anmeldung (Cookies), wie es in den Einstellungen steht.")
+        return AnmeldungNoetig("Die Plattform zeigt das Video nur, wenn man angemeldet ist, oder sie bremst gerade. Hinterleg in den Einstellungen "
+                               "deine Anmeldung oder versuch es später noch einmal.")
     if re.search(r"(?i)private|unavailable|not available|removed|404|does not exist", text):
-        return "Das Video ist privat, gelöscht oder hier nicht verfügbar."
-    return f"Das Video lässt sich nicht laden: {text[:300]}"
+        return RezeptFehler("Das Video ist privat, gelöscht oder hier nicht verfügbar.")
+    return RezeptFehler(f"Das Video lässt sich nicht laden: {text[:300]}")
 
 
 # --- Ton und Bild ------------------------------------------------------------
@@ -158,11 +161,44 @@ def spuren(dateien):
     return dauer, bild, ton
 
 
-def abhoeren(ton, name=WHISPER, ablage=None):
+def whisper_laden(name, ablage, melden):
+    """Lädt das Whisper-Modell beim ersten Mal herunter und gibt seinen Ordner zurück. Was schon da ist, bleibt liegen."""
+    from faster_whisper.utils import _MODELS
+    from huggingface_hub import snapshot_download
+    from tqdm import tqdm
+    if Path(name).is_dir():
+        return name
+    vorbei, weit = threading.Event(), 0
+
+    class Fortschritt(tqdm):
+        """huggingface_hub zählt hier Dateien und Bytes mit. Statt eines Balkens geht der Stand höchstens jede Sekunde an melden."""
+        def __init__(self, *args, **angaben):
+            super().__init__(*args, **{**angaben, "mininterval": 1, "leave": False})
+
+        def update(self, n=1):
+            if vorbei.is_set():     # sonst lüde es nach dem Abbrechen noch bis zum Ende
+                raise InterruptedError
+            return super().update(n)
+
+        def display(self, *_, **__):
+            nonlocal weit
+            # Anfangs zählen erst die kleinen Dateien daneben
+            if self.unit == "B" and (self.total or 0) > 10_000_000 and self.n > weit and not vorbei.is_set():
+                weit = self.n
+                melden(f"Das Modell für Gesprochenes wird einmalig geladen: {weit / 1e6:.0f} von {self.total / 1e6:.0f} MB", weit / self.total)
+    try:
+        return modell.unterbrechbar(lambda: snapshot_download(_MODELS.get(name, name), cache_dir=ablage, ignore_patterns=["*.md", ".gitattributes"],
+                                                              tqdm_class=Fortschritt), lambda _: vorbei.set())
+    finally:
+        vorbei.set()
+
+
+def abhoeren(ton, name=WHISPER, ablage=None, melden=lambda text, anteil=None: None):
     """Schreibt mit, was im Video gesagt wird, Zahlwörter ab drei als Ziffern. Musik und Stille ergeben keinen Text."""
     from faster_whisper import WhisperModel
     from text_to_num import alpha2digit
-    whisper = WhisperModel(name, device="cpu", compute_type="int8", download_root=ablage and str(ablage))
+    whisper = WhisperModel(whisper_laden(name, ablage, melden), device="cpu", compute_type="int8")
+    melden("Gesprochenes wird mitgeschrieben")
     abschnitte, info = whisper.transcribe(str(ton), vad_filter=True, condition_on_previous_text=False)
     # Bei Musik erfindet Whisper gern Sätze, ist sich dann aber unsicher
     saetze = [a.text.strip() for a in abschnitte if a.avg_logprob > -1.0 and a.no_speech_prob < 0.8 and a.compression_ratio < 2.4]
@@ -252,10 +288,6 @@ def quelltext(teile, grenze=MAX_TEXT):
 
 # --- Prüfen ------------------------------------------------------------------
 
-ZAHLWOERTER = {"ein": 1, "eine": 1, "einen": 1, "einem": 1, "einer": 1, "a": 1, "an": 1, "one": 1, "zwei": 2, "two": 2, "drei": 3, "three": 3,
-               "vier": 4, "four": 4, "fünf": 5, "five": 5, "sechs": 6, "six": 6, "sieben": 7, "seven": 7, "acht": 8, "eight": 8, "neun": 9,
-               "nine": 9, "zehn": 10, "ten": 10, "elf": 11, "zwölf": 12, "twelve": 12, "halb": 0.5, "halbe": 0.5, "halben": 0.5, "halber": 0.5,
-               "halbes": 0.5, "half": 0.5, "anderthalb": 1.5, "eineinhalb": 1.5, "zweieinhalb": 2.5, "hundert": 100}
 NAEHE = 8       # so viele Wörter neben der Zutat darf ihre Menge stehen
 
 
@@ -276,7 +308,7 @@ def fundstellen(item, staemme):
 
 def zweifel(raw, quelle):
     """Vergleicht Zutaten und Mengen mit dem Text aus dem Video. Steht etwas nicht darin, hat es das Modell vielleicht erfunden."""
-    zahlen = [parse_amount(w)[0] if w[0].isnumeric() else ZAHLWOERTER.get(w.lower()) for w in _woerter(quelle)]
+    zahlen = [parse_amount(w)[0] if w[0].isnumeric() else NUMBER_WORDS.get(w.lower()) for w in _woerter(quelle)]
     staemme, hinweise = wortstaemme(quelle), []
     for item in raw["zutaten"]:
         orte = fundstellen(item, staemme)
@@ -333,7 +365,7 @@ def verlinktes_rezept(titel, beschreibung):
     return None
 
 
-def auswerten(link, ordner, args, melden=lambda text: None):
+def auswerten(link, ordner, args, melden=lambda text, anteil=None: None):
     """Liest das Rezept aus einem Video. ordner ist leer und nimmt das Video auf, args sind quellen.Optionen.
     Rückgabe wie auswertung.process()."""
     sieht = can_see(args)       # zuerst, damit ohne LM Studio nichts umsonst geladen wird
@@ -359,9 +391,9 @@ def auswerten(link, ordner, args, melden=lambda text: None):
 
     fehlt, gesprochen, eingeblendetes, gezeigt = [], "", "", ""
     if ton:
-        melden("Gesprochenes wird mitgeschrieben")
+        melden("Ton wird vorbereitet")
         try:
-            gesprochen = abhoeren(ton, args.whisper, args.ablage / "whisper")
+            gesprochen = abhoeren(ton, args.whisper, args.ablage / "whisper", melden)
         except Exception as e:      # z. B. Whisper-Modell nicht ladbar: Beschreibung und Bild reichen oft
             print(f"Mitschreiben gescheitert: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
             fehlt.append("Der Ton ließ sich nicht auswerten, bitte prüfen, ob etwas fehlt")
@@ -382,14 +414,14 @@ def auswerten(link, ordner, args, melden=lambda text: None):
     raws = ask_model(f"{VIDEO_PROMPT}\nTexte aus dem Video:\n\n{quelltext({**texte, 'Im Bild': gezeigt})}", SCHEMA, args.modell, args.lmstudio)["rezepte"]
     raws = [raw for raw in raws if any(fundstellen(item, wortstaemme(quelle)) for item in raw["zutaten"])]
     if not raws:
-        raise RezeptFehler("Im Video steckt kein Rezept. Weder Beschreibung noch Ton noch eingeblendeter Text nennen Zutaten."
-                           + (f" {fehlt[0]}." if fehlt else ""))
+        raise KeinRezept("Im Video steckt kein Rezept. Weder Beschreibung noch Ton noch eingeblendeter Text nennen Zutaten. "
+                         + (f"{fehlt[0]}. " if fehlt else "") + "Steht das Rezept woanders, mach ein Bildschirmfoto davon und füge es ein.")
 
     for raw in raws:
         raw["seiten"] = []
         for item in raw["zutaten"]:
-            if item["menge"].strip().lower() in ZAHLWOERTER:
-                item["menge"] = f"{ZAHLWOERTER[item['menge'].strip().lower()]:g}"
+            if item["menge"].strip().lower() in NUMBER_WORDS:
+                item["menge"] = f"{NUMBER_WORDS[item['menge'].strip().lower()]:g}"
         clean(raw)
         raw["schritte"] = [s for s in raw["schritte"] if s["anweisung"].strip()]
     uebersehen = find_missed(raws, beschreibung)
@@ -397,7 +429,7 @@ def auswerten(link, ordner, args, melden=lambda text: None):
     for raw in raws:
         gedruckt = (raw["arbeitszeit_min"] > 0 or raw["wartezeit_min"] > 0) and is_printed_time(raw, beschreibung)
         hinweise = fehlt + zweifel(raw, quelle)
-        hinweise += pruefen.pruefen(raw, "", [], [], gedruckt, asker(args), mentions, RezeptFehler)
+        hinweise += pruefen.pruefen(raw, "", [], [], gedruckt, asker(args), mentions, RezeptFehler)[0]
         rezept = to_tandoor(raw)
         rezept["source_url"] = link
         tag_info, tag_hinweise = add_tags(rezept, raw, quelle, len(raws) == 1, not uebersehen, args)

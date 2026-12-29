@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 final class Ablage: ObservableObject {
     enum ModellStand { case unbekannt, bereit, aus, zuAlt, ohneModell }
 
-    static let typen: [UTType] = [.pdf, .jpeg, .png, .webP, .heic, .heif, .tiff]
+    static let typen: [UTType] = [.pdf, .jpeg, .png, .webP, .heic, .heif, .tiff, .plainText]
 
     @Published var auftraege: [Auftrag] = []
     @Published var auswahl: UUID?
@@ -20,8 +20,10 @@ final class Ablage: ObservableObject {
             bilder.modellGeaendert()
             modellFreigeben()       // das alte belegt sonst weiter Speicher
             if modellStand == .ohneModell, gewaehltesModell != nil { modellStand = .bereit }
+            schlangeFortsetzen()
         }
     }
+    @Published private(set) var lmStudioStartet = false
     @Published private(set) var lmStudioAdresse = UserDefaults.standard.url(forKey: "lmStudioAdresse") ?? URL(string: LMStudio.standard)!
     private var geladen: Set<String> = []
     @Published var tagAuswahl: [TagGruppe] = []
@@ -31,19 +33,31 @@ final class Ablage: ObservableObject {
     @Published var kochbuch = Kochbuch.gemerkt { didSet { Kochbuch.merken(kochbuch) } }
     @Published var kochbuchOffen = false
     @Published var linkOffen = false
+    @Published var dateienOffen = false
     @Published var sendet = false
     @Published var gesendet: Importergebnis?
     @Published var bilderFrage: [URL]?
     @Published var sendeStand: (fertig: Int, gesamt: Int)?
     @Published var seitenFragen: [SeitenFrage] = []
-    @Published var doppeltFrage: [String]?      // diese Rezepte gibt es in Tandoor wohl schon
-    @Published private var gefunden: [UUID: (name: String, rezepte: [VorhandenesRezept])] = [:]
+    @Published var sendeFrage: SendeFrage?
+    /// Hebt die Originale gesendeter Rezepte auf (siehe Archiv).
+    @Published var originaleAufheben = UserDefaults.standard.object(forKey: "originaleAufheben") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(originaleAufheben, forKey: "originaleAufheben") }
+    }
+    @Published private var schlange = Warteschlange()
+    @Published private var gefunden: [UUID: Nachgesehen] = [:]
+    /// Der des Hauptfensters. Damit nimmt ⌘Z auch ein Entfernen zurück.
+    weak var undoManager: UndoManager?
     lazy var bilder = BildSucher(ablage: self)
     lazy var nachruesten = NachruestListe(sucher: bilder)
     lazy var sammlung = Sammlung(ablage: self)
 
-    private var prozess: Process?
-    private var laufend: UUID?
+    private var leseProzess: Process?
+    private var modellWarten: Task<Void, Never>?
+    private var beendet = false
+    private var gelesen = (rezepte: 0, fehler: 0)       // seit die Schlange zuletzt leer war
+    private let mitteilung = Mitteilung()
+    private let archiv = Archiv(wurzel: NachruestListe.ordner.appendingPathComponent("archiv"))
     private let arbeitsordner = FileManager.default.temporaryDirectory
         .appendingPathComponent("rezept2tandoor-\(UUID().uuidString)")
     private let speicher = ListenSpeicher(NachruestListe.ordner.appendingPathComponent("liste"))
@@ -51,7 +65,10 @@ final class Ablage: ObservableObject {
     private var letzteAdresse = Zugang.gemerkteAdresse
 
     init() {
-        auftraege = speicher.laden()
+        Werkzeug.sigpipeIgnorieren()
+        auftraege = speicher.laden { [archiv, aufheben = originaleAufheben] auftrag in
+            if aufheben, let tandoor = Zugang.gemerkteAdresse { archiv.aufheben(auftrag, tandoor: tandoor) }
+        }
         auswahl = auftraege.first?.id
         beobachter = $auftraege.dropFirst().debounce(for: .seconds(1), scheduler: DispatchQueue.main)
             .sink { [weak self] _ in self?.listeSichern() }
@@ -79,7 +96,7 @@ final class Ablage: ObservableObject {
 
     // MARK: Dateien und Links annehmen
 
-    /// Dateien, Links aus dem Browser und Aufrufe wie rezept2tandoor://lesen?link=https://…
+    /// Dateien (auch Textdateien), Links aus dem Browser und Aufrufe wie rezept2tandoor://lesen?link=https://…
     func annehmen(_ urls: [URL]) {
         for url in urls where !url.isFileURL {
             let angaben = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
@@ -91,9 +108,11 @@ final class Ablage: ObservableObject {
             return Self.typen.contains { typ.conforms(to: $0) }
         }
         if passend.count < urls.count {
-            meldung = "Es gehen nur PDFs und Bilder (JPG, PNG, WebP, HEIC, TIFF). Andere Dateien wurden ausgelassen."
+            meldung = "Es gehen nur PDFs, Bilder (JPG, PNG, WebP, HEIC, TIFF) und Textdateien. Andere Dateien wurden ausgelassen."
         }
-        let bilder = passend.filter { $0.pathExtension.lowercased() != "pdf" }
+        let texte = passend.filter(Self.istText)
+        for text in texte { hinzufuegen([text]) }
+        let bilder = passend.filter { $0.pathExtension.lowercased() != "pdf" && !texte.contains($0) }
         for pdf in passend where pdf.pathExtension.lowercased() == "pdf" {
             // Ein ganzes Kochbuch dauert Stunden, meist sind nur ein paar Seiten gemeint
             if let anzahl = PDFDocument(url: pdf)?.pageCount, anzahl > SeitenFrage.abSeiten {
@@ -109,20 +128,63 @@ final class Ablage: ObservableObject {
         }
     }
 
-    /// Ein geteilter Text, in dem es um ein Rezept geht.
-    func linkAnnehmen(_ text: String) {
-        guard let link = Links.erster(in: text) else {
-            meldung = "Darin steckt kein Link zu einem Video oder einer Rezeptseite."
-            return
+    private static func istText(_ url: URL) -> Bool { UTType(filenameExtension: url.pathExtension)?.conforms(to: .plainText) == true }
+
+    /// Ein geteilter Link oder Text.
+    func linkAnnehmen(_ text: String) { annehmen(text: text) }
+
+    /// Ein eingefügter Text: Links darin oder das Rezept selbst. false, wenn sich damit nichts anfangen lässt.
+    @discardableResult
+    func annehmen(text: String) -> Bool {
+        switch Eingabe.deuten(text) {
+        case .links(let links): linksAnnehmen(links)
+        case .rezept(let rezept):
+            return ausDaten([Data(rezept.utf8)]) { _, _ in "Rezept.txt" }.map { hinzufuegen($0, bezeichnung: Eingabe.titel(rezept)) } ?? false
+        case .zuKurz:
+            meldung = "Darin steckt weder ein Link noch ein ganzes Rezept. Füge den vollständigen Text mit Zutaten und Zubereitung ein."
+            return false
         }
-        linksAnnehmen([link])
+        return true
+    }
+
+    /// Ein Bild oder eine PDF aus der Zwischenablage oder vom iPhone.
+    @discardableResult
+    func annehmen(bild: Data) -> Bool { annehmen(bilder: [bild]) }
+
+    @discardableResult
+    func annehmen(bilder: [Data]) -> Bool {
+        guard !bilder.isEmpty, bilder.allSatisfy({ Eingabe.endung($0) != nil }) else {
+            meldung = "Das lässt sich nicht als Bild oder PDF lesen."
+            return false
+        }
+        guard let dateien = ausDaten(bilder, name: { nummer, daten in
+            "Eingefügt\(bilder.count > 1 ? " \(nummer + 1)" : "").\(Eingabe.endung(daten) ?? "")"
+        }) else { return false }
+        annehmen(dateien)
+        return true
+    }
+
+    /// Legt Daten vorübergehend als Dateien ab, damit es mit ihnen weitergeht wie mit jeder anderen Datei.
+    private func ausDaten(_ stuecke: [Data], name: (Int, Data) -> String) -> [URL]? {
+        let ordner = arbeitsordner.appendingPathComponent(UUID().uuidString)
+        do {
+            try FileManager.default.createDirectory(at: ordner, withIntermediateDirectories: true)
+            return try stuecke.enumerated().map { nummer, daten in
+                let datei = ordner.appendingPathComponent(name(nummer, daten))
+                try daten.write(to: datei)
+                return datei
+            }
+        } catch {
+            meldung = "Das Eingefügte lässt sich nicht ablegen: \(error.localizedDescription)"
+            return nil
+        }
     }
 
     func linksAnnehmen(_ links: [URL]) {
         for link in links {
             if let vorhanden = auftraege.first(where: { $0.link == link }) {
                 auswahl = vorhanden.id
-                if case .fehler = vorhanden.stand { wiederholen(vorhanden.id) }
+                if vorhanden.gescheitert || vorhanden.stand == .angehalten { wiederholen(vorhanden.id) }
             } else {
                 let auftrag = Auftrag(dateien: [], kopien: [], kochbuch: kochbuch, link: link)
                 auftraege.append(auftrag)
@@ -147,110 +209,209 @@ final class Ablage: ObservableObject {
         hinzufuegen([frage.datei], seiten: seiten)
     }
 
-    private func hinzufuegen(_ dateien: [URL], seiten: String? = nil) {
+    @discardableResult
+    private func hinzufuegen(_ dateien: [URL], seiten: String? = nil, bezeichnung: String? = nil) -> Bool {
         // Mit Kopien arbeiten: Das Original darf inzwischen verschoben werden
         let id = UUID()
         let ordner = speicher.ordner(id)
         do {
             try FileManager.default.createDirectory(at: ordner, withIntermediateDirectories: true)
             let kopien = try dateien.enumerated().map { nummer, datei in
+                if Self.istText(datei) {
+                    guard let text = Eingabe.lesen(try Data(contentsOf: datei)) else { throw CocoaError(.fileReadInapplicableStringEncoding) }
+                    let ziel = ordner.appendingPathComponent("\(nummer + 1).txt")
+                    try Data(text.utf8).write(to: ziel)
+                    return ziel
+                }
                 let ziel = ordner.appendingPathComponent("\(nummer + 1).\(datei.pathExtension.lowercased())")
                 try FileManager.default.copyItem(at: datei, to: ziel)
                 return ziel
             }
-            auftraege.append(Auftrag(id: id, dateien: dateien, kopien: kopien, seiten: seiten, kochbuch: kochbuch))
+            auftraege.append(Auftrag(id: id, dateien: dateien, kopien: kopien, seiten: seiten, bezeichnung: bezeichnung, kochbuch: kochbuch))
             listeSichern()
         } catch {
             meldung = "Die Datei lässt sich nicht lesen: \(error.localizedDescription)"
             try? FileManager.default.removeItem(at: ordner)
-            return
+            return false
         }
         if auswahl == nil { auswahl = auftraege.last?.id }
         weiter()
+        return true
     }
 
-    func entfernen(_ id: UUID) {
-        if laufend == id {
-            prozess?.terminate()
+    // MARK: Entfernen, mit ⌘Z zurückzuholen
+
+    func entfernen(_ id: UUID) { entfernen([id]) }
+
+    func gesendeteEntfernen() { entfernen(Set(auftraege.filter(\.erledigt).map(\.id))) }
+
+    private func entfernen(_ ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        lesenVerwerfen(ids)
+        bilderAbbrechen(ids)
+        entfernt(auftraege.entfernen(ids))
+    }
+
+    /// Nimmt ein einzelnes Rezept heraus. War es das letzte seines Auftrags, geht der ganze Auftrag.
+    func rezeptEntfernen(_ ergebnis: UUID) {
+        bilder.abbrechen(ergebnis)
+        if let weg = auftraege.rezeptEntfernen(ergebnis) { entfernt(weg) }
+    }
+
+    private func entfernt(_ weg: Entferntes) {
+        if let auswahl, weg.auftragsIds.contains(auswahl) { self.auswahl = auftraege.first?.id }
+        undoManager?.registerUndo(withTarget: self) { ablage in
+            MainActor.assumeIsolated { ablage.zurueckholen(weg) }
         }
-        auftraege.removeAll { $0.id == id }
-        if auswahl == id { auswahl = auftraege.first?.id }
-    }
-
-    func gesendeteEntfernen() {
-        for auftrag in auftraege where auftrag.erledigt { entfernen(auftrag.id) }
-    }
-
-    func wiederholen(_ id: UUID) {
-        guard let i = auftraege.firstIndex(where: { $0.id == id }) else { return }
-        auftraege[i].stand = .wartet
+        undoManager?.setActionName("Entfernen")
         weiter()
     }
 
-    /// Liest noch einmal mit einem anderen Modell. Die bisherige Fassung bleibt aufgehoben.
+    private func zurueckholen(_ weg: Entferntes) {
+        auftraege.zurueckholen(weg)
+        undoManager?.registerUndo(withTarget: self) { ablage in      // für „Wiederholen“
+            MainActor.assumeIsolated {
+                if let rezept = weg.rezeptId { ablage.rezeptEntfernen(rezept) } else { ablage.entfernen(weg.auftragsIds) }
+            }
+        }
+        undoManager?.setActionName("Entfernen")
+        if let erster = weg.auftragsIds.first { auswahl = erster }
+        weiter()
+    }
+
+    private func bilderAbbrechen(_ ids: Set<UUID>) {
+        for auftrag in auftraege where ids.contains(auftrag.id) {
+            for ergebnis in auftrag.fassungen.flatMap(\.ergebnisse) { bilder.abbrechen(ergebnis.id) }
+        }
+    }
+
+    // MARK: Anhalten und noch einmal lesen
+
+    /// Bricht das Lesen ab. Beim Neulesen geht es zurück zur bisherigen Fassung, sonst ist der Auftrag angehalten.
+    func lesenAbbrechen(_ id: UUID) {
+        if schlange.anhalten(id, &auftraege) { leseProzessBeenden() }
+        weiter()
+    }
+
+    private func lesenVerwerfen(_ ids: Set<UUID>) {
+        if schlange.verwerfen(ids) { leseProzessBeenden() }
+    }
+
+    /// Lädt die Engine gerade ein Modell, endet sie erst danach und nimmt es selbst wieder aus dem Speicher. Darum kein hartes Beenden,
+    /// der nächste Auftrag wartet so lange.
+    private func leseProzessBeenden() { leseProzess?.terminate() }
+
+    /// Nach einem Fehler oder dem Anhalten.
+    func wiederholen(_ id: UUID) { wiederholen([id]) }
+
+    /// Alle, bei denen das Lesen nicht geklappt hat.
+    func allesErneut() { wiederholen(Set(auftraege.filter(\.gescheitert).map(\.id))) }
+
+    private func wiederholen(_ ids: Set<UUID>, mit modell: String? = nil) {
+        schlange.wiederholen(ids, &auftraege, modell: modell)
+        if schlange.pausiert != nil { Task { await modellPruefen() } }
+        weiter()
+    }
+
+    /// Liest noch einmal mit einem anderen Modell. Die bisherigen Fassungen bleiben aufgehoben.
     func neuLesen(_ id: UUID, mit modell: String) {
-        guard let i = auftraege.firstIndex(where: { $0.id == id }) else { return }
-        auftraege[i].modell = modell
-        wiederholen(id)
+        guard !sendet else { return }
+        bilderAbbrechen([id])
+        wiederholen([id], mit: modell)
     }
 
     // MARK: Auswertung, immer ein Auftrag nach dem anderen
 
+    /// Warum gerade nichts gelesen wird, obwohl etwas wartet. Es geht von selbst weiter, sobald LM Studio wieder antwortet.
+    var pausiert: String? { offen > 0 ? schlange.pausiert : nil }
+
     private func weiter() {
-        defer { bilder.vorrang(offen > 0) }       // Das Lesen geht vor der Bildsuche
-        guard laufend == nil, let i = auftraege.firstIndex(where: {
-            if case .wartet = $0.stand { true } else { false }
-        }) else { return }
-        let auftrag = auftraege[i]
-        laufend = auftrag.id
-        auftraege[i].stand = .laeuft
-        Task {
-            await modellPruefen()
-            let stand: Auftrag.Stand
-            var ergebnisse: [Ergebnis] = []
-            if auftrag.modell != nil { modellFreigeben() }      // zwei Modelle zugleich brauchen zu viel Speicher
-            do {
-                if let modellFehlt { throw WerkzeugFehler(errorDescription: modellFehlt) }
-                let daten = try await werkzeug(["--json", "--zusammen"] + modellArgumente(auftrag.modell) + linkArgumente
-                                               + (auftrag.seiten.map { ["--seiten", $0] } ?? []) + ["--"] + auftrag.quellen) { schritt in
-                    if let j = self.auftraege.firstIndex(where: { $0.id == auftrag.id }) { self.auftraege[j].fortschritt = schritt }
-                }
-                let antwort = try JSONDecoder().decode(Antwort.self, from: daten)
-                geladenMerken(antwort.geladen)
-                if let fehler = antwort.error { throw WerkzeugFehler(errorDescription: fehler) }
-                ergebnisse = antwort.results ?? []
-                tagAuswahl = antwort.vocabulary ?? tagAuswahl
-                stand = .fertig
-            } catch is DecodingError {
-                stand = .fehler("Die Auswertung wurde unerwartet beendet.")
-            } catch {
-                stand = .fehler(error.localizedDescription)
-            }
-            if auftrag.modell != nil { modellFreigeben() }
-            laufend = nil
-            if let j = auftraege.firstIndex(where: { $0.id == auftrag.id }) {
-                if let grund = auftraege[j].gelesen(ergebnisse, stand) {
-                    meldung = "Neu lesen hat nicht geklappt, die bisherige Fassung bleibt. \(grund)"
-                } else {
-                    bilder.neueRezepte(ergebnisse)
-                    Task { await vorhandeneSuchen(ergebnisse) }
-                }
-            }
-            weiter()
+        guard !beendet else { return }
+        if let id = schlange.naechster(auftraege) { Task { await lesen(id) } }
+        bilder.vorrang(offen > 0 || schlange.laufend != nil)      // Das Lesen geht vor der Bildsuche
+        if pausiert != nil { aufModellWarten() }
+        mitteilung.stand(offen: offen, liest: schlange.laufend != nil)
+        if offen == 0, schlange.laufend == nil {
+            mitteilung.fertig(rezepte: gelesen.rezepte, fehler: gelesen.fehler)
+            gelesen = (0, 0)
         }
     }
 
-    private struct Fortschritt: Decodable { var fortschritt: String }
+    private func lesen(_ id: UUID) async {
+        await modellPruefen()
+        let anderes = auftraege.first { $0.id == id }?.modell
+        // Währenddessen kann der Auftrag entfernt oder angehalten worden sein
+        guard !beendet, let auftrag = schlange.beginnen(&auftraege, modellFehlt: fehlt(anderes ?? modell)) else { return weiter() }
+        if anderes != nil { await modellFreigeben()?.value }      // zwei Modelle zugleich brauchen zu viel Speicher
+        let ausgang: Result<[Ergebnis], Error>
+        do {
+            var argumente = ["--json", "--zusammen"] + modellArgumente(anderes) + linkArgumente
+            if let seiten = auftrag.seiten { argumente += ["--seiten", seiten] }
+            argumente += ["--"] + auftrag.quellen
+            let (daten, ende) = try await werkzeug(argumente, gestartet: { p in
+                leseProzess = p
+                if schlange.verworfen { leseProzessBeenden() }      // abgebrochen, bevor es losging
+            }, zwischendurch: { zeile in
+                guard let i = auftraege.firstIndex(where: { $0.id == id && $0.stand == .laeuft }), let schritt = zeile.fortschritt else { return }
+                (auftraege[i].fortschritt, auftraege[i].anteil) = (schritt, zeile.anteil)
+            })
+            guard let antwort = try? JSONDecoder().decode(Antwort.self, from: daten) else { throw WerkzeugFehler.abgestuerzt }
+            geladenMerken(antwort.geladen)
+            let ergebnisse = try antwort.rezepte(ende: ende)
+            tagAuswahl = antwort.vocabulary ?? tagAuswahl
+            ausgang = .success(ergebnisse)
+        } catch {
+            ausgang = .failure(error)
+        }
+        leseProzess = nil
+        guard !beendet else { return }
+        if anderes != nil { await modellFreigeben()?.value }
 
-    /// Ruft die Engine auf und gibt die letzte Zeile ihrer Ausgabe zurück. Die Zeilen davor sagen, was sie gerade tut.
-    private func werkzeug(_ argumente: [String], eingabe: Data? = nil, umgebung: [String: String] = [:], fortschritt: (String) -> Void = { _ in }) async throws -> Data {
+        switch schlange.beenden(&auftraege, ausgang) {
+        case .gelesen:
+            let ergebnisse = (try? ausgang.get()) ?? []
+            gelesen.rezepte += ergebnisse.count
+            bilder.neueRezepte(ergebnisse)
+            Task { await vorhandeneSuchen(ergebnisse) }
+        case .gescheitert:
+            gelesen.fehler += 1
+        case .fassungBleibt(let grund):
+            gelesen.fehler += 1
+            meldung = "Neu lesen hat nicht geklappt, die bisherige Fassung bleibt. \(grund)"
+        case .verworfen:
+            // Nach einem Abbruch braucht das Modell so bald niemand mehr
+            if offen == 0, !bilder.suchtFuerNeue { modellFreigeben() }
+        case .wartet: break
+        }
+        weiter()
+    }
+
+    /// Sieht regelmäßig nach, ob LM Studio wieder da ist, solange etwas wartet.
+    private func aufModellWarten() {
+        guard modellWarten == nil else { return }
+        modellWarten = Task {
+            while pausiert != nil, !beendet {
+                try? await Task.sleep(for: .seconds(10))
+                await modellPruefen()
+            }
+            modellWarten = nil
+        }
+    }
+
+    private func schlangeFortsetzen() {
+        if schlange.pausiert != nil, schlange.fortsetzen(modellFehlt: fehlt(auftraege.first { $0.stand == .wartet }?.modell ?? modell)) { weiter() }
+    }
+
+    /// Ruft die Engine auf und gibt die letzte Zeile ihrer Ausgabe und ihren Endstand zurück. Die Zeilen davor sagen, was sie gerade tut.
+    private func werkzeug(_ argumente: [String], eingabe: Data? = nil, umgebung: [String: String] = [:], gestartet: (Process) -> Void = { _ in },
+                          zwischendurch: (Zwischenzeile) -> Void = { _ in }) async throws -> (letzte: Data, ende: Int32) {
+        guard !beendet else { throw CancellationError() }
         let p = Werkzeug.prozess(argumente, umgebung: umgebung)
         let ausgabe = Pipe(), hinein = Pipe()
         p.standardOutput = ausgabe
         p.standardInput = hinein
         try p.run()
-        if eingabe == nil { prozess = p }
-        defer { if eingabe == nil { prozess = nil } }
+        gestartet(p)
         Task.detached {
             if let eingabe { try? hinein.fileHandleForWriting.write(contentsOf: eingabe) }
             try? hinein.fileHandleForWriting.close()
@@ -258,10 +419,12 @@ final class Ablage: ObservableObject {
         var letzte = Data()
         for try await zeile in ausgabe.fileHandleForReading.bytes.lines {
             letzte = Data(zeile.utf8)
-            if letzte.count < 1000, let schritt = try? JSONDecoder().decode(Fortschritt.self, from: letzte) { fortschritt(schritt.fortschritt) }
+            if let stand = Zwischenzeile(zeile) {
+                geladenMerken(stand.geladen)        // sofort, damit das Modell auch nach einem Abbruch wieder aus dem Speicher geht
+                zwischendurch(stand)
+            }
         }
-        p.waitUntilExit()
-        return letzte
+        return (letzte, await Werkzeug.ende(p))
     }
 
     // MARK: Rezepte, die schon in Tandoor sind
@@ -275,9 +438,11 @@ final class Ablage: ObservableObject {
     /// Lässt die Engine etwas in Tandoor nachsehen oder eintragen. Den Token bekommt sie über die Umgebung, in den Argumenten wäre er für alle lesbar.
     func tandoorFragen<Inhalt: Decodable>(_ aufgabe: String, _ angaben: some Encodable, fortschritt: (String) -> Void = { _ in }) async throws -> Inhalt {
         guard let zugang = Zugang.laden() else { throw WerkzeugFehler(errorDescription: "Bitte erst Tandoor verbinden (Menü Rezept2Tandoor → „Tandoor verbinden …“).") }
-        let daten = try await werkzeug(["--tandoor", aufgabe] + modellArgumente(), eingabe: JSONEncoder().encode(angaben),
-                                       umgebung: ["TANDOOR_URL": zugang.adresse.absoluteString, "TANDOOR_TOKEN": zugang.token], fortschritt: fortschritt)
-        guard let antwort = try? JSONDecoder().decode(TandoorAntwort<Inhalt>.self, from: daten) else {
+        let (daten, _) = try await werkzeug(["--tandoor", aufgabe] + modellArgumente(), eingabe: JSONEncoder().encode(angaben),
+                                            umgebung: ["TANDOOR_URL": zugang.adresse.absoluteString, "TANDOOR_TOKEN": zugang.token], zwischendurch: { zeile in
+            if let schritt = zeile.fortschritt { fortschritt(schritt) }
+        })
+        guard let antwort = try? JSONDecoder().decode(TandoorAntwort<Inhalt>.self, from: daten), antwort.ergebnis != nil || antwort.error != nil else {
             throw WerkzeugFehler(errorDescription: "Die Abfrage wurde unerwartet beendet.")
         }
         geladenMerken(antwort.geladen)
@@ -287,30 +452,54 @@ final class Ablage: ObservableObject {
 
     /// Was es in Tandoor unter dem Namen eines Rezepts schon gibt.
     func vorhandene(_ ergebnis: Ergebnis) -> [VorhandenesRezept] {
-        guard ergebnis.mussGesendetWerden, let stand = gefunden[ergebnis.id], stand.name == ergebnis.tandoorName else { return [] }
+        guard ergebnis.mussGesendetWerden || ergebnis.uebersprungen, let stand = gefunden[ergebnis.id], stand.name == ergebnis.tandoorName else { return [] }
         return stand.rezepte
     }
 
-    /// Sieht nach, sobald ein Rezept gelesen oder umbenannt ist. Klappt es nicht, fehlt nur der Hinweis.
-    func vorhandeneSuchen(_ ergebnisse: [Ergebnis]) async {
+    /// Sieht nach, sobald ein Rezept gelesen oder umbenannt ist. Klappt es nicht, fehlt nur der Hinweis, vor dem Senden kommt der nächste Versuch.
+    func vorhandeneSuchen(_ ergebnisse: [Ergebnis]) async { try? await nachsehen(ergebnisse) }
+
+    private func nachsehen(_ ergebnisse: [Ergebnis]) async throws {
         struct Frage: Encodable { var namen: [String] }
         let offen = ergebnisse.filter { $0.mussGesendetWerden && gefunden[$0.id]?.name != $0.tandoorName }
-        guard !offen.isEmpty, Zugang.gemerkteAdresse != nil,
-              let antwort: [String: [VorhandenesRezept]] = try? await tandoorFragen("vorhandene", Frage(namen: offen.map(\.tandoorName))) else { return }
-        for ergebnis in offen { gefunden[ergebnis.id] = (ergebnis.tandoorName, antwort[ergebnis.tandoorName] ?? []) }
+        guard !offen.isEmpty, Zugang.gemerkteAdresse != nil else { return }
+        let antwort: [String: [VorhandenesRezept]] = try await tandoorFragen("vorhandene", Frage(namen: offen.map(\.tandoorName)))
+        for ergebnis in offen { gefunden[ergebnis.id] = Nachgesehen(name: ergebnis.tandoorName, rezepte: antwort[ergebnis.tandoorName] ?? []) }
     }
 
     /// Für Links: Der Mac darf sich Zeit nehmen, darum das große Whisper-Modell.
     private var linkArgumente: [String] {
         let browser = VideoBrowser.gewaehlt
-        return ["--whisper", "large-v3-turbo", "--ablage", NachruestListe.ordner.path] + (browser == .keiner ? [] : ["--browser", browser.rawValue])
+        return ["--whisper", Spracherkennung.modell, "--ablage", NachruestListe.ordner.path] + (browser == .keiner ? [] : ["--browser", browser.rawValue])
     }
 
-    func aufraeumen() {
-        beobachter = nil        // Das abgebrochene Lesen soll nicht als Fehler gesichert werden
-        prozess?.terminate()
+    // MARK: Beenden
+
+    /// Warum man vor dem Beenden nachfragen soll, nil, wenn nichts dagegen spricht.
+    var grundGegenBeenden: String? {
+        if sendet { return "Gerade werden Rezepte an Tandoor gesendet. Beendest du jetzt, kommen vielleicht nicht alle an." }
+        if sammlung.schreibt || !nachruesten.setzt.isEmpty { return "Gerade wird etwas in Tandoor eingetragen. Beendest du jetzt, fehlt vielleicht ein Teil davon." }
+        return nil
+    }
+
+    /// Beendet alles Laufende und nimmt das Modell aus dem Speicher. Dauert meist unter einer Sekunde, höchstens gut zehn. Für `.terminateLater` gedacht.
+    func beenden() async {
+        listeSichern()          // vorher, das abgebrochene Lesen soll nicht als Fehler gesichert werden
+        beobachter = nil
+        beendet = true
         bilder.beenden()
-        modellFreigeben()
+        await Werkzeug.alleBeenden()
+        try? await Task.sleep(for: .milliseconds(50))       // die letzten Zeilen können noch ein geladenes Modell nennen
+        await modellFreigeben(frist: 2)?.value
+        aufraeumen()
+    }
+
+    /// Das Nötigste, falls die App ohne `beenden()` geschlossen wird.
+    func aufraeumen() {
+        beobachter = nil
+        beendet = true
+        Werkzeug.alleAbbrechen()
+        speicher.aufraeumen()
         try? FileManager.default.removeItem(at: arbeitsordner)
     }
 
@@ -318,12 +507,16 @@ final class Ablage: ObservableObject {
 
     var gewaehltesModell: SprachModell? { modelle.first { $0.schluessel == modell } }
     /// Was im Weg steht, nil, wenn gelesen werden kann.
-    var modellFehlt: String? {
-        switch modellStand {
+    var modellFehlt: String? { fehlt(modell) }
+
+    private func fehlt(_ schluessel: String) -> String? {
+        // Zum Neulesen darf es auch ein anderes als das gewählte sein
+        if modellStand == .ohneModell, modelle.contains(where: { $0.schluessel == schluessel && $0.geeignet }) { return nil }
+        return switch modellStand {
         case .bereit: nil
-        case .aus, .unbekannt: "LM Studio antwortet nicht unter \(lmStudioAdresse.absoluteString). Bitte dort den Server starten und erneut versuchen."
+        case .aus, .unbekannt: "LM Studio antwortet nicht unter \(lmStudioAdresse.absoluteString). Bitte dort den Server starten."
         case .zuAlt: "LM Studio ist zu alt. Die App braucht Version 0.4 oder neuer."
-        case .ohneModell: "Bitte links unten ein Modell wählen und erneut versuchen."
+        case .ohneModell: "Bitte links unten ein Modell wählen."
         }
     }
     /// Was die Engine braucht, um dasselbe Modell zu fragen.
@@ -344,6 +537,7 @@ final class Ablage: ObservableObject {
         } catch {
             modellStand = .aus
         }
+        schlangeFortsetzen()
     }
 
     func lmStudioAdresseSetzen(_ eingabe: String) {
@@ -363,19 +557,23 @@ final class Ablage: ObservableObject {
     func geladenMerken(_ instanzen: [String]?) { geladen.formUnion(instanzen ?? []) }
 
     /// Nimmt aus dem Speicher, was die App geladen hat. In LM Studio selbst Geladenes bleibt.
-    private func modellFreigeben() {
-        guard !geladen.isEmpty else { return }
-        LMStudio.entladen(geladen, lmStudioAdresse)
+    @discardableResult
+    private func modellFreigeben(frist: TimeInterval = 10) -> Task<Void, Never>? {
+        guard !geladen.isEmpty else { return nil }
+        let (weg, adresse) = (geladen, lmStudioAdresse)     // sofort merken, danach kann schon das nächste geladen werden
         geladen = []
+        return Task { await LMStudio.entladen(weg, adresse, frist: frist) }
     }
 
+    /// nil, wenn LM Studio nicht installiert ist.
+    var lmStudioProgramm: URL? { NSWorkspace.shared.urlForApplication(withBundleIdentifier: "ai.elementlabs.lmstudio") }
+
     func lmStudioStarten() {
-        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "ai.elementlabs.lmstudio") else {
-            meldung = "LM Studio wurde nicht gefunden. Du bekommst es auf lmstudio.ai."
-            return
-        }
+        guard !lmStudioStartet, let app = lmStudioProgramm else { return }
         NSWorkspace.shared.openApplication(at: app, configuration: .init())
+        lmStudioStartet = true
         Task {
+            defer { lmStudioStartet = false }
             let befehl = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".lmstudio/bin/lms")
             for versuch in 0..<30 {
                 try? await Task.sleep(for: .seconds(1))
@@ -406,10 +604,15 @@ final class Ablage: ObservableObject {
     func verbindungGeaendert() {
         kochbuch?.id = nil
         gefunden = [:]
+        sammlung.leeren()
         for i in auftraege.indices { auftraege[i].kochbuch?.id = nil }
         guard let adresse = Zugang.gemerkteAdresse, adresse != letzteAdresse else { return }
         letzteAdresse = adresse
-        for auftrag in auftraege { erneutSenden(auftrag.id) }
+        for i in auftraege.indices {
+            for f in auftraege[i].fassungen.indices {
+                for e in auftraege[i].fassungen[f].ergebnisse.indices { auftraege[i].fassungen[f].ergebnisse[e].versand = nil }
+            }
+        }
     }
 
     private func ersetzen(_ alt: Kochbuch, durch neu: Kochbuch) {
@@ -419,80 +622,138 @@ final class Ablage: ObservableObject {
 
     // MARK: Export
 
-    /// Sendet, was noch nicht in Tandoor ist, je Kochbuch in kleinen Paketen, und legt es dort ins Kochbuch.
-    func senden(auchDoppelte: Bool = false) {
+    /// Ändert ein Rezept, gleich in welchem Auftrag und in welcher Fassung es steht.
+    func ergebnisAendern(_ id: UUID, _ aenderung: (inout Ergebnis) -> Void) {
+        for i in auftraege.indices where auftraege[i].aendern(id, aenderung) { return }
+    }
+
+    /// Trägt die Zahl ein, die der Nutzer auf dem Ausschnitt erkennt. false: Es ist nicht eindeutig, wo sie hingehört.
+    func beantworten(_ stelle: Stelle, mit wert: String, in ergebnis: UUID) -> Bool {
+        var geklappt = false
+        ergebnisAendern(ergebnis) { geklappt = $0.beantworten(stelle, mit: wert) }
+        return geklappt
+    }
+
+    /// Sendet, was fertig gelesen und noch nicht in Tandoor ist. Gibt es etwas zu bedenken, steht es danach in `sendeFrage`.
+    func senden(_ auswahl: SendeAuswahl = .alle) {
         guard !sendet else { return }
-        let doppelt = auftraege.flatMap(\.ergebnisse).filter { !vorhandene($0).isEmpty }.map(\.recipe.name)
-        guard auchDoppelte || doppelt.isEmpty else {
-            doppeltFrage = doppelt
-            return
-        }
         guard let zugang = Zugang.laden() else {
             zugangOffen = true
             return
         }
-        let fertige = auftraege.filter { !$0.ergebnisse.isEmpty }
-        let offene = fertige.reduce(0) { $0 + $1.ergebnisse.filter(\.mussGesendetWerden).count }
-        guard offene > 0 || fertige.contains(where: { a in a.ergebnisse.contains { $0.mussEinsortiertWerden(in: a.kochbuch) } }) else {
-            meldung = "Alle Rezepte in der Liste sind schon in Tandoor. Hast du eins dort gelöscht, geht es mit Rechtsklick auf den Eintrag → „Noch einmal senden“."
+        let plan = Sendeplan(auftraege, auswahl)
+        guard !plan.leer else {
+            meldung = "Hier ist nichts mehr zu senden. Hast du ein Rezept in Tandoor gelöscht, geht es mit Rechtsklick auf den Eintrag → „Noch einmal senden“."
             return
         }
-        var buecher: [Kochbuch?] = []
-        for auftrag in fertige where !buecher.contains(auftrag.kochbuch) { buecher.append(auftrag.kochbuch) }
         sendet = true
-        sendeStand = (0, offene)
         Task {
             defer { sendet = false; sendeStand = nil }
-            let tandoor = Tandoor(zugang)
-            var gesamt = Importergebnis(), davor = 0, abbruch: Error?
-            for buch in buecher where abbruch == nil {
-                let rezepte = auftraege.filter { $0.kochbuch == buch }.flatMap(\.ergebnisse).filter(\.mussGesendetWerden)
-                let teil = await Paketversand().senden(rezepte) { paket in
-                    try await tandoor.importieren(packen(paket), namen: paket.map(\.tandoorName))
-                } angekommen: { versand, anzahl in
-                    versandMerken(versand)
-                    sendeStand = (davor + anzahl, offene)
-                }
-                davor += rezepte.count
-                gesamt.dazu(teil.ergebnis)
-                abbruch = teil.abbruch
-                if let buch, let stand = await einsortieren(in: buch, tandoor) { gesamt.kochbuecher.append(stand) }
+            var fehler: String?
+            do { try await nachsehen(plan.senden) } catch { fehler = error.localizedDescription }
+            if let frage = SendeFrage(plan, gefunden: gefunden, suchtBild: { bilder.sucht($0) }, fehler: fehler) {
+                sendeFrage = frage
+            } else {
+                await senden(plan.senden, betroffen: plan.betroffen, zugang)
             }
-            if let abbruch {
-                // Erst melden, was schon angekommen ist
-                guard gesamt != Importergebnis() else {
-                    meldung = abbruch.localizedDescription
-                    return
-                }
-                gesamt.fehlerDazu("\(abbruch.localizedDescription)\nWas angekommen ist, steht in der Liste mit „In Tandoor“. „An Tandoor senden“ schickt nur noch den Rest.")
-            }
-            gesendet = gesamt
         }
     }
 
-    private func versandMerken(_ versand: [UUID: Versand]) {
-        for a in auftraege.indices {
-            for e in auftraege[a].ergebnisse.indices {
-                if let neu = versand[auftraege[a].ergebnisse[e].id] { auftraege[a].ergebnisse[e].versand = neu }
-            }
+    /// Die Antwort auf `sendeFrage`. Bei „Abbrechen“ genügt es, `sendeFrage` auf nil zu setzen.
+    func sendenBeantwortet(_ frage: SendeFrage, _ antwort: SendeAntwort) {
+        sendeFrage = nil
+        guard !sendet, let zugang = Zugang.laden() else { return }
+        sendet = true
+        Task {
+            defer { sendet = false; sendeStand = nil }
+            // Tandoor würde sie nur überspringen, also gar nicht erst schicken
+            let gleich = frage.gleich.filter { $0.vorhanden != nil }
+            versandMerken(Dictionary(uniqueKeysWithValues: gleich.map { ($0.id, Versand(id: $0.vorhanden ?? 0, name: $0.name, neu: false)) }), zugang)
+            await senden(frage.senden(antwort), betroffen: frage.plan.betroffen, vorhanden: gleich.map(\.name), zugang)
         }
+    }
+
+    /// Je Kochbuch in kleinen Paketen, danach ins Kochbuch.
+    private func senden(_ rezepte: [Ergebnis], betroffen: Set<UUID>, vorhanden: [String] = [], _ zugang: Zugang) async {
+        let ids = Set(rezepte.map(\.id))
+        // Zwischen Frage und Antwort kann sich die Liste geändert haben. Es gilt, was jetzt darin steht
+        func offene(_ liste: [Auftrag]) -> [Ergebnis] { liste.flatMap(\.ergebnisse).filter { ids.contains($0.id) && $0.mussGesendetWerden } }
+        for id in ids { bilder.abbrechen(id) }      // ein später gefundenes Bild käme nicht mehr in Tandoor an
+        var buecher: [Kochbuch?] = []
+        for auftrag in auftraege where auftrag.ergebnisse.contains(where: { betroffen.contains($0.id) }) && !buecher.contains(auftrag.kochbuch) { buecher.append(auftrag.kochbuch) }
+        let alle = offene(auftraege), anzahlGesamt = alle.count
+        sendeStand = (0, anzahlGesamt)
+        let tandoor = Tandoor(zugang)
+        var gesamt = Importergebnis(vorhanden: vorhanden), davor = 0, abbruch: Error?, fertig: [UUID: Ergebnis] = [:]
+        do { fertig = try await angeglichen(alle) } catch { abbruch = error }
+        for buch in buecher where abbruch == nil {
+            let rezepte = offene(auftraege.filter { $0.kochbuch == buch }).compactMap { fertig[$0.id] }
+            let teil = await Paketversand().senden(rezepte) { paket in
+                try await tandoor.importieren(packen(paket), namen: paket.map(\.tandoorName))
+            } angekommen: { versand, anzahl in
+                versandMerken(versand, zugang)
+                sendeStand = (davor + anzahl, anzahlGesamt)
+            }
+            davor += rezepte.count
+            gesamt.dazu(teil.ergebnis)
+            abbruch = teil.abbruch
+            if let buch, let stand = await einsortieren(in: buch, nur: betroffen, tandoor) { gesamt.kochbuecher.append(stand) }
+        }
+        gefunden = gefunden.filter { !$0.value.rezepte.isEmpty }       // was eben hinausging, kann für die übrigen eine Dublette sein
+        if let abbruch {
+            // Erst melden, was schon angekommen ist
+            guard gesamt != Importergebnis() else {
+                meldung = abbruch.localizedDescription
+                return
+            }
+            gesamt.fehlerDazu("\(abbruch.localizedDescription)\nWas angekommen ist, steht in der Liste mit „In Tandoor“. „An Tandoor senden“ schickt nur noch den Rest.")
+        }
+        gesendet = gesamt
+    }
+
+    /// Die Rezepte, wie sie hinausgehen: Zutaten und Einheiten heißen so, wie Tandoor sie schon kennt. Beim Import vergleicht es nur den Namen
+    /// und legte neben „Zwiebeln“ sonst eine zweite Zutat „Zwiebel“ an. In der Liste ändert sich nichts.
+    private func angeglichen(_ ergebnisse: [Ergebnis]) async throws -> [UUID: Ergebnis] {
+        struct Rezepte: Codable { var rezepte: [Rezept] }
+        guard !ergebnisse.isEmpty else { return [:] }
+        let antwort: Rezepte = try await tandoorFragen("angleichen", Rezepte(rezepte: ergebnisse.map(\.recipe)))
+        guard let neue = ergebnisse.mit(antwort.rezepte) else { throw WerkzeugFehler(errorDescription: "Die Zutaten ließen sich nicht mit Tandoor abgleichen.") }
+        return Dictionary(uniqueKeysWithValues: neue.map { ($0.id, $0) })
+    }
+
+    private func versandMerken(_ versand: [UUID: Versand], _ zugang: Zugang) {
+        guard !versand.isEmpty else { return }
+        for (id, neu) in versand { ergebnisAendern(id) { $0.versand = neu } }
         listeSichern()      // sofort, damit nach einem Absturz nichts doppelt gesendet wird
+        guard originaleAufheben else { return }
+        for auftrag in auftraege { archiv.aufheben(auftrag, nur: Set(versand.keys), tandoor: zugang.adresse) }
     }
 
-    /// Legt alle gesendeten Rezepte dieses Kochbuchs hinein, die dort noch fehlen. nil, wenn es nichts zu tun gibt.
-    private func einsortieren(in buch: Kochbuch, _ tandoor: Tandoor) async -> Einsortiert? {
+    /// Legt die ausgewählten gesendeten Rezepte dieses Kochbuchs hinein, die dort noch fehlen. nil, wenn es nichts zu tun gibt.
+    private func einsortieren(in buch: Kochbuch, nur betroffen: Set<UUID>, _ tandoor: Tandoor) async -> Einsortiert? {
         let fehlend = auftraege.filter { $0.kochbuch == buch }.flatMap(\.ergebnisse)
-            .filter { $0.mussEinsortiertWerden(in: buch) }
+            .filter { betroffen.contains($0.id) && $0.mussEinsortiertWerden(in: buch) }
         guard !fehlend.isEmpty else { return nil }
         let stand = await tandoor.einsortieren(fehlend.compactMap(\.versand).map { .init(id: $0.id, name: $0.name) }, in: buch)
         ersetzen(buch, durch: stand.buch)
-        let ids = Set(fehlend.map(\.id))
-        for a in auftraege.indices {
-            for e in auftraege[a].ergebnisse.indices where ids.contains(auftraege[a].ergebnisse[e].id) {
-                if let name = auftraege[a].ergebnisse[e].versand?.name, stand.drin.contains(name) { auftraege[a].ergebnisse[e].versand?.buch = stand.buch }
-            }
+        for ergebnis in fehlend {
+            ergebnisAendern(ergebnis.id) { if let name = $0.versand?.name, stand.drin.contains(name) { $0.versand?.buch = stand.buch } }
         }
         return stand
+    }
+
+    // MARK: Aufgehobene Originale
+
+    /// Belegter Platz in Bytes.
+    func archivGroesse() async -> Int { await Task.detached { [archiv] in archiv.groesse }.value }
+
+    func archivLeeren() {
+        do { try archiv.leeren() } catch { meldung = "Das Archiv lässt sich nicht leeren: \(error.localizedDescription)" }
+    }
+
+    /// Dateien oder Link, aus denen ein Rezept in Tandoor entstanden ist, falls aufgehoben.
+    func originale(_ rezept: Int) -> [URL] {
+        Zugang.gemerkteAdresse.flatMap { archiv.finden(rezept, tandoor: $0)?.originale } ?? []
     }
 
     /// Vergisst, dass die Rezepte schon in Tandoor sind, etwa weil sie dort gelöscht wurden.
@@ -505,8 +766,9 @@ final class Ablage: ObservableObject {
         let rezepte = ergebnisse.map(\.bereinigt)
         try FileManager.default.createDirectory(at: arbeitsordner, withIntermediateDirectories: true)
         let entwurf = arbeitsordner.appendingPathComponent("export-\(UUID().uuidString).zip")
-        _ = try await werkzeug(["--packen", entwurf.path], eingabe: JSONEncoder().encode(rezepte))
         defer { try? FileManager.default.removeItem(at: entwurf) }
+        let (_, ende) = try await werkzeug(["--packen", entwurf.path], eingabe: JSONEncoder().encode(rezepte))
+        guard ende == 0 else { throw WerkzeugFehler(errorDescription: "Das Packen der Rezepte wurde unerwartet beendet.") }
         return try Data(contentsOf: entwurf)
     }
 

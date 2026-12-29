@@ -7,12 +7,13 @@ import pypdfium2 as pdfium
 from PIL import Image, ImageOps
 
 from bilder import encode_jpeg
-from modell import RezeptFehler
+from modell import KeinRezept, RezeptFehler
 
 MIN_TEXT_CHARS = 80       # weniger Text auf einer Seite: Texterkennung auf das Seitenbild anwenden
 PICTURE_SIZE = 1600       # längere Seite der Bilder für den Vergleich mit dem Foto
 MAX_PICTURES = 3          # so viele Seiten sieht sich das Modell dabei höchstens an
 IMAGE_TYPES = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".tif", ".tiff"}
+TEXT_TYPE = ".txt"
 
 
 def parse_pages(spec, count):
@@ -292,6 +293,17 @@ def read_images(paths, proofread=None):
         picture.thumbnail((4000, 4000))
         texts.append(picture_text(picture, proofread))
     return texts
+
+
+def read_text(path):
+    """Liest eingefügten oder abgetippten Rezepttext aus einer Textdatei."""
+    try:
+        text = path.read_text(encoding="utf-8-sig").strip()
+    except (OSError, UnicodeDecodeError) as e:
+        raise RezeptFehler(f"Textdatei {path.name} lässt sich nicht lesen ({e})")
+    if len(text) < MIN_TEXT_CHARS:
+        raise KeinRezept("Der Text ist zu kurz für ein Rezept. Zutaten und Zubereitung müssen dabei sein.")
+    return text
 
 
 def scanned_pages(pdf, paths, pages, raw):

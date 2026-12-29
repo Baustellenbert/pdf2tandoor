@@ -531,11 +531,11 @@ def search_openverse(term, limit=12):
     return found
 
 
-def web_image(name, model, host, use_openverse=True, state=None, log=lambda text: None):
+def web_image(name, model, host, use_openverse=True, state=None, log=lambda text: None, ohne=()):
     """Sucht zum Gericht ein freies Foto. Gibt (JPEG, Quelle) zurück, (None, Grund) wenn nichts taugt.
 
     Das Modell sieht bis zu MAX_PRUEFUNGEN Bilder und nimmt nur eines, das wirklich das Gericht zeigt.
-    state merkt sich über mehrere Rezepte, dass Openverse gebremst hat.
+    state merkt sich über mehrere Rezepte, dass Openverse gebremst hat. ohne sind die Seiten von Bildern, die der Nutzer nicht will.
     """
     state = state if state is not None else {}
     if not modell.kann_sehen(modell.bereit(model, host)["eintrag"]):
@@ -566,7 +566,7 @@ def web_image(name, model, host, use_openverse=True, state=None, log=lambda text
                 break
             answered = True
             for item in found:
-                if item["bild_url"] not in seen:
+                if item["bild_url"] not in seen and item["seite"] not in ohne:
                     seen.add(item["bild_url"])
                     candidates.append(item)
         for candidate in candidates:
@@ -620,7 +620,7 @@ def credit_text(source):
 
 
 def run_batch(model, host, use_openverse, lines, out, verbose=False):
-    """Für die App: liest je Zeile {"id": …, "name": …} und antwortet je Zeile mit dem Ergebnis.
+    """Für die App: liest je Zeile {"id": …, "name": …, "ohne": [Seiten abgelehnter Bilder]} und antwortet je Zeile mit dem Ergebnis.
 
     Ein Prozess für viele Rezepte, damit die Pausen zwischen den Anfragen und gebremste Quellen gemerkt bleiben.
     Abbrechen heißt einfach den Prozess beenden.
@@ -632,14 +632,19 @@ def run_batch(model, host, use_openverse, lines, out, verbose=False):
             continue
         job = json.loads(line)
         answer = {"id": job["id"], "bild": None, "quelle": None, "grund": "", "fehler": "", "anmeldung": ""}
+        reported = list(modell.GELADEN)
         try:
-            photo, info = web_image(job["name"], model, host, use_openverse, state, log)
+            photo, info = web_image(job["name"], model, host, use_openverse, state, log, job.get("ohne") or ())
             if photo:
                 answer["bild"], answer["quelle"] = base64.b64encode(photo).decode(), info
             else:
                 answer["grund"] = info
+        except SystemExit:      # von einem eben erst geladenen Modell erführe die App nichts mehr
+            modell.aufraeumen(host, reported)
+            raise
         except OhneNetz as e:
-            answer["fehler"], answer["grund"] = "netz", f"Keine Verbindung zu den Bildquellen ({e})"
+            log(str(e))
+            answer["fehler"], answer["grund"] = "netz", "Keine Verbindung zu den Bildquellen. Prüf, ob du im Internet bist."
         except ModellFehler as e:
             answer["fehler"], answer["grund"] = "modell", str(e)
         except QuelleFehler as e:

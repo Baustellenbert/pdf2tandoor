@@ -25,6 +25,8 @@ struct NachruestEintrag: Codable, Equatable, Identifiable {
 final class NachruestListe: ObservableObject {
     @Published private(set) var eintraege: [NachruestEintrag] = []
     @Published private(set) var laedt = false
+    @Published private(set) var geladen = false        // die Liste kommt aus Tandoor, nicht nur vom letzten Mal
+    @Published private(set) var fehler: String?        // warum das Laden nicht ging
     @Published var laeuft = false
     @Published var meldung: String?
     @Published private(set) var setzt: Set<Int> = []
@@ -58,17 +60,22 @@ final class NachruestListe: ObservableObject {
     /// Liest die Rezepte ohne Bild aus Tandoor und führt sie mit dem gemerkten Stand zusammen.
     func laden() async {
         guard !laedt else { return }
+        fehler = nil
         guard let zugang = Zugang.laden() else {
-            meldung = "Tandoor ist noch nicht verbunden. Das geht über „Tandoor verbinden …“ im App-Menü."
+            fehler = "Tandoor ist noch nicht verbunden. Das geht über „Tandoor verbinden …“ im App-Menü."
             return
         }
         laedt = true
         gelesen = 0
         defer { laedt = false; gelesen = nil }
         do {
-            if adresse != zugang.adresse { adresse = zugang.adresse; eintraege = lesenVonPlatte() }
+            if adresse != zugang.adresse {
+                adresse = zugang.adresse
+                geladen = false
+                eintraege = lesenVonPlatte()
+            }
             let ohne = try await Tandoor(zugang).rezepteOhneBild { gelesen = $0 }
-            let alt = Dictionary(uniqueKeysWithValues: eintraege.map { ($0.id, $0) })
+            let alt = Dictionary(eintraege.map { ($0.id, $0) }, uniquingKeysWith: { erster, _ in erster })
             let nochOhne = Set(ohne.map(\.id))
             for weg in alt.keys where !nochOhne.contains(weg) { Self.bildLoeschen(weg, adresse: zugang.adresse) }
             eintraege = ohne.map { rezept in
@@ -77,9 +84,10 @@ final class NachruestListe: ObservableObject {
                 if bekannt.stand == .vorschlag, Self.bildDaten(rezept.id, adresse: zugang.adresse) == nil { bekannt.stand = .offen }
                 return bekannt
             }
+            geladen = true
             speichern()
         } catch {
-            meldung = error.localizedDescription
+            fehler = error.localizedDescription
         }
     }
 
@@ -231,7 +239,7 @@ final class NachruestListe: ObservableObject {
 
     private func lesenVonPlatte() -> [NachruestEintrag] {
         guard let stand, let daten = try? Data(contentsOf: stand) else { return [] }
-        return (try? JSONDecoder().decode([NachruestEintrag].self, from: daten)) ?? []
+        return ((try? JSONDecoder().decode([NachruestEintrag].self, from: daten)) ?? []).entdoppelt()
     }
 
     /// Wer welches Bild von wo hat, damit sich die Namensnennung später nachlesen lässt.
